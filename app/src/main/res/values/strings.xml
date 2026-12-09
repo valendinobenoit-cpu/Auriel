@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">AI Butler</string>
+    <string name="butler_name">AUREL</string>
+    <string name="nav_aurel">Aurel</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_mark">Mark AI</string>
+    <string name="nav_alarm">Sveglia</string>
+    <string name="nav_identity">Identità</string>
+    <string name="mic_content_description">Attiva o interrompi ascolto vocale di Aurel</string>
+    <string name="alarm_channel_name">Sveglia del Maggiordomo</string>
+    <string name="alarm_channel_description">Notifiche e briefing mattutino programmato da AUREL</string>
+    <string name="bg_channel_name">AUREL Sempre Attivo</string>
+    <string name="bg_channel_description">Assistente vocale e controllo dispositivo attivo anche ad app chiusa</string>
+    <string name="quick_tile_label">Chiedi ad AUREL</string>
+    <string name="accessibility_service_description">Consente ad AUREL di eseguire azioni di sistema su richiesta vocale (Home, Indietro, blocco schermo, screenshot, scorrimento, clic sui pulsanti e lettura dello schermo corrente).</string>
+</resources>

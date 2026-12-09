@@ -1,0 +1,6 @@
+{
+  "name": "AI Butler",
+  "description": "AUREL - Il tuo maggiordomo digitale personale intelligente con interazione vocale avanzata, sveglia con briefing mattutino, memoria contestuale e schede visive multimediali.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

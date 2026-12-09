@@ -1,0 +1,265 @@
+package com.example.ai
+
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeout
+
+private const val TAG = "UnifiedAiEngine"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
+data class AiTelemetrySnapshot(
+    val totalRequests: Int = 0,
+    val totalEstimatedTokens: Int = 0,
+    val freeLlmRequests: Int = 0,
+    val firebaseAiRequests: Int = 0,
+    val lastProviderLabel: String = "Firebase AI Logic",
+    val lastFallbackNotice: String? = null
+)
+
+class UnifiedAiEngine(
+    private val freeLlmClient: FreeLlmApiClient = FreeLlmApiClient()
+) {
+    private val _config = MutableStateFlow(FreeLlmConfig())
+    val config: StateFlow<FreeLlmConfig> = _config.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(
+        AiTelemetrySnapshot(
+            lastProviderLabel = if (_config.value.isFreeLlmConfigured && _config.value.routingMode != AiRoutingMode.FIREBASE_ONLY) {
+                "FreeLLMAPI (${_config.value.modelId})"
+            } else {
+                "Firebase AI Logic"
+            }
+        )
+    )
+    val telemetry: StateFlow<AiTelemetrySnapshot> = _telemetry.asStateFlow()
+
+    fun updateConfig(newConfig: FreeLlmConfig) {
+        _config.value = newConfig
+        _telemetry.update {
+            val label = when {
+                newConfig.routingMode == AiRoutingMode.FIREBASE_ONLY -> "Firebase AI Logic"
+                newConfig.isFreeLlmConfigured -> "FreeLLMAPI (${newConfig.modelId})"
+                else -> "Firebase AI Logic"
+            }
+            it.copy(lastProviderLabel = label)
+        }
+    }
+
+    suspend fun testFreeLlmConnection(baseUrl: String, apiKey: String): Result<List<String>> {
+        return freeLlmClient.testModelsEndpoint(baseUrl, apiKey)
+    }
+
+    suspend fun generateStructuredJson(
+        systemPrompt: String,
+        userPrompt: String,
+        firebaseSchema: Schema,
+        historyPairs: List<Pair<String, String>> = emptyList(),
+        maxOutputTokens: Int = 4096,
+        jsonExampleHint: String = ""
+    ): Result<String> {
+        val currentCfg = _config.value
+
+        // 1. Try FreeLLMAPI (tashfeenahmed/freellmapi) first if selected and configured
+        if (currentCfg.routingMode != AiRoutingMode.FIREBASE_ONLY && currentCfg.isFreeLlmConfigured) {
+            val enrichedSystem = buildString {
+                append(systemPrompt)
+                append("\n\nRISPONDI ESCLUSIVAMENTE CON UN OGGETTO JSON VALIDO (nessun testo extra, nessun blocco markdown).")
+                if (jsonExampleHint.isNotBlank()) {
+                    append("\nSTRUTTURA JSON ATTESA:\n$jsonExampleHint")
+                }
+            }
+            val freeRes = freeLlmClient.chatCompletion(
+                config = currentCfg,
+                systemPrompt = enrichedSystem,
+                userPrompt = userPrompt,
+                historyPairs = historyPairs,
+                expectJsonObject = true,
+                maxTokens = maxOutputTokens.coerceAtMost(4096)
+            )
+            if (freeRes.isSuccess) {
+                val res = freeRes.getOrThrow()
+                _telemetry.update {
+                    it.copy(
+                        totalRequests = it.totalRequests + 1,
+                        totalEstimatedTokens = it.totalEstimatedTokens + res.totalTokens,
+                        freeLlmRequests = it.freeLlmRequests + 1,
+                        lastProviderLabel = "FreeLLMAPI (${res.modelUsed})",
+                        lastFallbackNotice = null
+                    )
+                }
+                return Result.success(res.content)
+            } else {
+                val reason = freeRes.exceptionOrNull()?.localizedMessage ?: "Connessione non riuscita"
+                Log.w(TAG, "FreeLLMAPI call failed: $reason")
+                if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
+                    return Result.failure(
+                        IllegalStateException("FreeLLMAPI non raggiungibile ($reason). Verifica l'endpoint o attiva il failover Firebase AI Logic.")
+                    )
+                }
+                _telemetry.update {
+                    it.copy(lastFallbackNotice = "FreeLLMAPI offline ($reason) → failover automatico su Firebase AI Logic")
+                }
+            }
+        } else if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
+            return Result.failure(
+                IllegalStateException("FreeLLMAPI selezionato come esclusivo, ma l'URL base non è configurato.")
+            )
+        }
+
+        // 2. Firebase AI Logic primary + fallback (keyless via App Check)
+        return runFirebaseWithFallback(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            schema = firebaseSchema,
+            historyPairs = historyPairs,
+            maxOutputTokens = maxOutputTokens
+        )
+    }
+
+    private suspend fun runFirebaseWithFallback(
+        systemPrompt: String,
+        userPrompt: String,
+        schema: Schema,
+        historyPairs: List<Pair<String, String>>,
+        maxOutputTokens: Int
+    ): Result<String> {
+        return try {
+            val primary = createFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemPrompt, schema, maxOutputTokens)
+            val fallback = createFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemPrompt, schema, maxOutputTokens)
+
+            val historyContent: List<Content> = historyPairs.map { (role, text) ->
+                content(if (role == "user") "user" else "model") { text(text) }
+            }
+
+            var usedModel = "gemini-4-hydrogen"
+            val output = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    callFirebaseStream(primary, userPrompt, historyContent)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary Gemini timed out; falling back", e)
+                usedModel = "gemini-3.5-flash-lite"
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    callFirebaseStream(fallback, userPrompt, historyContent)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) throw e
+                Log.w(TAG, "Primary Gemini transient failure; falling back", e)
+                usedModel = "gemini-3.5-flash-lite"
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    callFirebaseStream(fallback, userPrompt, historyContent)
+                }
+            }
+
+            if (output.isBlank()) {
+                return Result.failure(IllegalStateException("Il modello AI ha restituito una risposta vuota."))
+            }
+
+            val estTokens = ((systemPrompt.length + userPrompt.length + output.length) / 4).coerceAtLeast(10)
+            _telemetry.update {
+                it.copy(
+                    totalRequests = it.totalRequests + 1,
+                    totalEstimatedTokens = it.totalEstimatedTokens + estTokens,
+                    firebaseAiRequests = it.firebaseAiRequests + 1,
+                    lastProviderLabel = "Firebase AI ($usedModel)"
+                )
+            }
+            Result.success(output)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("Tempo di elaborazione AI scaduto. Riprova tra un istante."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Firebase AI Logic failure", e)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun callFirebaseStream(
+        model: GenerativeModel,
+        userPrompt: String,
+        history: List<Content>
+    ): String {
+        val buffer = StringBuilder()
+        if (history.isNotEmpty()) {
+            val chat = model.startChat(history = history)
+            chat.sendMessageStream(userPrompt).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+        } else {
+            model.generateContentStream(userPrompt).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+        }
+        return buffer.toString()
+    }
+
+    private fun createFirebaseModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemPrompt: String,
+        schema: Schema,
+        maxOutputTokens: Int
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        systemInstruction = content { text(systemPrompt) },
+        generationConfig = generationConfig {
+            responseMimeType = "application/json"
+            responseSchema = schema
+            this.maxOutputTokens = maxOutputTokens
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+    )
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
+        }
+        return false
+    }
+}

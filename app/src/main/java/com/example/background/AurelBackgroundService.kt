@@ -1,0 +1,632 @@
+package com.example.background
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.ai.ButlerAiRepository
+import com.example.ai.IntegrationsPreferencesStore
+import com.example.ai.UnifiedAiEngine
+import com.example.control.DeviceControlManager
+import com.example.data.ButlerRepository
+import com.example.data.DeviceCalendarReader
+import com.example.data.local.AppDatabase
+import com.example.model.AgendaItemType
+import com.example.model.ButlerActionType
+import com.example.model.ButlerAiReply
+import com.example.model.MemoryCategory
+import com.example.model.PriorityLevel
+import com.example.model.VoiceGender
+import com.example.network.LiveIntelRepository
+import com.example.voice.AurelVoiceEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+private const val TAG = "AurelBgService"
+private const val LOCAL_USER_ID = "local_user"
+private const val CHANNEL_ID = "aurel_always_on_channel"
+private const val NOTIFICATION_ID = 4401
+
+class AurelBackgroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var repository: ButlerRepository
+    private lateinit var liveIntel: LiveIntelRepository
+    private lateinit var prefsStore: IntegrationsPreferencesStore
+    private lateinit var unifiedAi: UnifiedAiEngine
+    private lateinit var aiRepository: ButlerAiRepository
+    private lateinit var voiceEngine: AurelVoiceEngine
+
+    private var wakeWordEnabled = false
+    private var configuredWakeWord = "Aurel"
+    private var stoppedByUser = false
+    private var bootStartedWithoutMicFgs = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val db = AppDatabase.getInstance(applicationContext)
+        repository = ButlerRepository(db)
+        liveIntel = LiveIntelRepository()
+        prefsStore = IntegrationsPreferencesStore(applicationContext)
+        unifiedAi = UnifiedAiEngine()
+        aiRepository = ButlerAiRepository(unifiedAi)
+        voiceEngine = AurelVoiceEngine(applicationContext)
+        ensureChannel()
+
+        // Always keep background UnifiedAiEngine synced with FreeLLMAPI settings
+        serviceScope.launch {
+            prefsStore.freeLlmConfig.collect { cfg ->
+                unifiedAi.updateConfig(cfg)
+            }
+        }
+        serviceScope.launch {
+            repository.observeProfile(LOCAL_USER_ID).collect { profile ->
+                if (profile != null) {
+                    voiceEngine.setVoiceGender(VoiceGender.fromRaw(profile.voiceGender))
+                    if (profile.wakeWord.isNotBlank()) {
+                        configuredWakeWord = profile.wakeWord.trim()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: ACTION_START_ALWAYS_ON
+
+        if (action == ACTION_STOP_SERVICE) {
+            stoppedByUser = true
+            wakeWordEnabled = false
+            voiceEngine.stopListening()
+            _isRunning.value = false
+            _lastBackgroundStatus.value = "Servizio in background disattivato"
+            serviceScope.launch {
+                prefsStore.saveBackgroundControlConfig(
+                    alwaysOnEnabled = false,
+                    wakeWordEnabled = false
+                )
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        stoppedByUser = false
+        val requestedWakeWord = intent?.getBooleanExtra(EXTRA_WAKE_WORD_ENABLED, wakeWordEnabled) ?: wakeWordEnabled
+        val allowMicFgs = intent?.getBooleanExtra(EXTRA_ALLOW_MIC_FGS, true) ?: true
+        val isAlarmTrigger = action == ACTION_TRIGGER_WAKE_ALARM
+        bootStartedWithoutMicFgs = !allowMicFgs && !isAlarmTrigger
+
+        promoteToForeground(
+            statusText = when {
+                isAlarmTrigger -> "Risveglio mattutino AUREL in corso..."
+                bootStartedWithoutMicFgs -> "AUREL pronto dopo il riavvio — tocca \"Parla\" per ascolto \"Aurel\""
+                requestedWakeWord -> "In ascolto in background • Dica \"$configuredWakeWord\""
+                else -> "AUREL attivo in background — pronto ai comandi"
+            },
+            allowMicrophoneType = allowMicFgs && !isAlarmTrigger
+        )
+        _isRunning.value = true
+
+        when (action) {
+            ACTION_START_ALWAYS_ON -> {
+                wakeWordEnabled = requestedWakeWord
+                serviceScope.launch {
+                    val latestCfg = prefsStore.freeLlmConfig.first()
+                    unifiedAi.updateConfig(latestCfg)
+                }
+                if (wakeWordEnabled && allowMicFgs && hasMicPermission()) {
+                    armBackgroundWakeWord()
+                } else if (bootStartedWithoutMicFgs) {
+                    voiceEngine.stopWakeWordListening()
+                    updateNotification("AUREL attivo in background • Tocca \"Parla\" o \"Riattiva Voce\" per ascoltare \"$configuredWakeWord\"")
+                } else {
+                    voiceEngine.stopWakeWordListening()
+                    updateNotification("AUREL attivo in background — usi \"Parla\" o risponda qui.")
+                }
+            }
+
+            ACTION_SPEAK_OR_LISTEN -> {
+                bootStartedWithoutMicFgs = false
+                if (hasMicPermission()) {
+                    promoteToForeground("AUREL in ascolto vocale...", allowMicrophoneType = true)
+                    startBackgroundVoiceCapture()
+                } else {
+                    updateNotification("Permesso microfono richiesto per ascoltare.")
+                }
+            }
+
+            ACTION_REARM_WAKE_WORD -> {
+                bootStartedWithoutMicFgs = false
+                wakeWordEnabled = true
+                if (hasMicPermission()) {
+                    promoteToForeground("In ascolto in background • Dica \"$configuredWakeWord\"", allowMicrophoneType = true)
+                    armBackgroundWakeWord()
+                } else {
+                    updateNotification("Permesso microfono richiesto per parola \"$configuredWakeWord\".")
+                }
+            }
+
+            ACTION_REMOTE_COMMAND -> {
+                val remoteText = intent?.let { RemoteInput.getResultsFromIntent(it) }
+                    ?.getCharSequence(KEY_REMOTE_REPLY)
+                    ?.toString()
+                    ?: intent?.getStringExtra(EXTRA_REMOTE_TEXT)
+                    .orEmpty()
+                if (remoteText.isNotBlank()) {
+                    handleBackgroundCommand(remoteText, speakAloud = true)
+                }
+            }
+
+            ACTION_QUICK_BRIEFING -> {
+                runBackgroundBriefing()
+            }
+
+            ACTION_TRIGGER_WAKE_ALARM -> {
+                val hour = intent?.getIntExtra("extra_alarm_hour", 7) ?: 7
+                val minute = intent?.getIntExtra("extra_alarm_minute", 0) ?: 0
+                val autoBriefing = intent?.getBooleanExtra("extra_auto_briefing", true) ?: true
+                runBackgroundWakeAlarm(hour, minute, autoBriefing)
+            }
+        }
+
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (stoppedByUser) return
+        // Keep AUREL alive even when the user closes/swipes the app out of Recents
+        try {
+            val restartIntent = Intent(applicationContext, AurelBackgroundService::class.java).apply {
+                action = ACTION_START_ALWAYS_ON
+                putExtra(EXTRA_WAKE_WORD_ENABLED, wakeWordEnabled)
+                putExtra(EXTRA_ALLOW_MIC_FGS, !bootStartedWithoutMicFgs)
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_ONE_SHOT
+            }
+            val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 4409, restartIntent, pendingFlags)
+            } else {
+                PendingIntent.getService(applicationContext, 4409, restartIntent, pendingFlags)
+            }
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarmManager.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 800L,
+                pending
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to schedule background task-removed guard", e)
+        }
+    }
+
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun promoteToForeground(statusText: String, allowMicrophoneType: Boolean) {
+        val notification = buildNotification(statusText)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fgType = if (allowMicrophoneType && hasMicPermission()) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, fgType)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Falling back to SPECIAL_USE foreground service type", e)
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        _lastBackgroundStatus.value = statusText
+    }
+
+    private fun armBackgroundWakeWord() {
+        val word = configuredWakeWord.ifBlank { "Aurel" }
+        updateNotification("In ascolto in background • Dica \"$word\" o \"$word <comando>\"")
+        voiceEngine.startWakeWordListening(word) { inlineCommand ->
+            if (!inlineCommand.isNullOrBlank()) {
+                // Single-utterance command: "Aurel accendi la torcia" executes right away!
+                handleBackgroundCommand(inlineCommand, speakAloud = true)
+            } else {
+                // Standalone wake word: "Aurel" -> greet & open voice capture
+                voiceEngine.speak("Sì, la ascolto.") {
+                    startBackgroundVoiceCapture()
+                }
+            }
+        }
+    }
+
+    private fun startBackgroundVoiceCapture() {
+        updateNotification("AUREL in ascolto vocale...")
+        voiceEngine.startListening { transcript ->
+            if (transcript.isNotBlank()) {
+                handleBackgroundCommand(transcript, speakAloud = true)
+            } else if (wakeWordEnabled && hasMicPermission()) {
+                armBackgroundWakeWord()
+            }
+        }
+    }
+
+    private fun handleBackgroundCommand(userText: String, speakAloud: Boolean) {
+        serviceScope.launch {
+            unifiedAi.updateConfig(prefsStore.freeLlmConfig.first())
+            updateNotification("Elaboro (${unifiedAi.telemetry.value.lastProviderLabel}): \"${userText.take(55)}\"")
+            repository.ensureDefaultsInitialized(LOCAL_USER_ID, null)
+            repository.appendConversationMessage(LOCAL_USER_ID, "USER", userText)
+
+            val profile = repository.observeProfile(LOCAL_USER_ID).firstOrNull()
+            val memories = repository.observeMemories(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val agenda = repository.observeAgendaItems(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val history = repository.observeConversations(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
+
+            val city = profile?.cityName ?: "Milano"
+            val lat = profile?.latitude ?: 45.4642
+            val lon = profile?.longitude ?: 9.1900
+
+            val weatherJob = async { liveIntel.fetchWeather(city, lat, lon).getOrNull() }
+            val newsJob = async { liveIntel.fetchLiveNews().getOrNull().orEmpty() }
+            val marketsJob = async { liveIntel.fetchLiveMarkets().getOrNull() }
+
+            val replyRes = aiRepository.askAurel(
+                userMessage = userText,
+                profile = profile,
+                memories = memories,
+                agendaItems = agenda,
+                deviceEvents = deviceEvents,
+                recentMessages = history,
+                weather = weatherJob.await(),
+                news = newsJob.await(),
+                markets = marketsJob.await()
+            )
+
+            replyRes.onSuccess { reply ->
+                val actionOutcome = executeButlerAndDeviceAction(reply)
+                val finalMessage = if (actionOutcome.isNotBlank() && !actionOutcome.startsWith("App attiva")) {
+                    "${reply.spokenReply} $actionOutcome".trim()
+                } else {
+                    reply.spokenReply
+                }
+
+                repository.appendConversationMessage(
+                    userId = LOCAL_USER_ID,
+                    role = "AUREL",
+                    text = finalMessage,
+                    visualTopic = reply.visualTopic,
+                    visualCategory = reply.visualCardType.name
+                )
+                updateNotification(finalMessage)
+
+                if (speakAloud) {
+                    voiceEngine.speak(finalMessage, reply.voiceToneStyle) {
+                        if (wakeWordEnabled && hasMicPermission()) {
+                            armBackgroundWakeWord()
+                        }
+                    }
+                } else if (wakeWordEnabled && hasMicPermission()) {
+                    armBackgroundWakeWord()
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Errore comunicazione AI in background."
+                updateNotification(msg)
+                if (speakAloud) {
+                    voiceEngine.speak("Mi scusi, si è verificato un problema con il servizio AI.") {
+                        if (wakeWordEnabled && hasMicPermission()) {
+                            armBackgroundWakeWord()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runBackgroundBriefing() {
+        serviceScope.launch {
+            unifiedAi.updateConfig(prefsStore.freeLlmConfig.first())
+            updateNotification("Preparo il briefing della giornata in background...")
+            val profile = repository.observeProfile(LOCAL_USER_ID).firstOrNull()
+            val memories = repository.observeMemories(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val agenda = repository.observeAgendaItems(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
+
+            val weather = liveIntel.fetchWeather(
+                profile?.cityName ?: "Milano",
+                profile?.latitude ?: 45.4642,
+                profile?.longitude ?: 9.1900
+            ).getOrNull()
+            val news = liveIntel.fetchLiveNews().getOrNull().orEmpty()
+            val markets = liveIntel.fetchLiveMarkets().getOrNull()
+
+            aiRepository.generateMorningBriefing(
+                profile = profile,
+                memories = memories,
+                agendaItems = agenda,
+                deviceEvents = deviceEvents,
+                weather = weather,
+                news = news,
+                markets = markets
+            ).onSuccess { briefing ->
+                repository.saveBriefingRecord(
+                    userId = LOCAL_USER_ID,
+                    dateKey = briefing.dateKey,
+                    greeting = briefing.greeting,
+                    summaryText = briefing.spokenScript
+                )
+                updateNotification(briefing.greeting)
+                voiceEngine.speak(briefing.spokenScript) {
+                    if (wakeWordEnabled && hasMicPermission()) armBackgroundWakeWord()
+                }
+            }.onFailure {
+                updateNotification("Impossibile generare il briefing in background.")
+            }
+        }
+    }
+
+    private fun runBackgroundWakeAlarm(hour: Int, minute: Int, autoBriefing: Boolean) {
+        serviceScope.launch {
+            val formattedTime = String.format(Locale.ITALIAN, "%d:%02d", hour, minute)
+            val wakeSentence =
+                "Buongiorno. Sono le $formattedTime. È iniziata una nuova giornata. " +
+                    "Ho preparato per lei il riepilogo delle notizie, gli appuntamenti e tutte le informazioni importanti."
+            updateNotification(wakeSentence)
+            repository.appendConversationMessage(LOCAL_USER_ID, "AUREL", wakeSentence)
+            voiceEngine.speak(wakeSentence) {
+                if (autoBriefing) {
+                    runBackgroundBriefing()
+                }
+            }
+        }
+    }
+
+    private suspend fun executeButlerAndDeviceAction(reply: ButlerAiReply): String {
+        val title = reply.actionTitle?.trim().orEmpty()
+        when (reply.actionType) {
+            ButlerActionType.ADD_REMINDER -> if (title.isNotEmpty()) {
+                val whenMs = System.currentTimeMillis() + ((reply.delayMinutes ?: 60).coerceAtLeast(1) * 60_000L)
+                repository.addAgendaItem(LOCAL_USER_ID, title, reply.actionNotes, AgendaItemType.REMINDER, whenMs, PriorityLevel.HIGH)
+                return ""
+            }
+            ButlerActionType.ADD_APPOINTMENT -> if (title.isNotEmpty()) {
+                val whenMs = System.currentTimeMillis() + ((reply.delayMinutes ?: 120).coerceAtLeast(1) * 60_000L)
+                repository.addAgendaItem(LOCAL_USER_ID, title, reply.actionNotes, AgendaItemType.APPOINTMENT, whenMs, PriorityLevel.NORMAL)
+                return ""
+            }
+            ButlerActionType.ADD_TASK -> if (title.isNotEmpty()) {
+                repository.addAgendaItem(LOCAL_USER_ID, title, reply.actionNotes, AgendaItemType.TASK, 0L, PriorityLevel.NORMAL)
+                return ""
+            }
+            ButlerActionType.SAVE_MEMORY -> if (title.isNotEmpty()) {
+                repository.addMemory(LOCAL_USER_ID, MemoryCategory.fromRaw(reply.actionCategory), title, "AUREL_CONSENTED")
+                return ""
+            }
+            ButlerActionType.GENERATE_BRIEFING -> {
+                runBackgroundBriefing()
+                return ""
+            }
+            else -> {
+                val deviceRes = DeviceControlManager.executeAction(applicationContext, reply)
+                return if (deviceRes.handled) deviceRes.feedbackIt else ""
+            }
+        }
+        return ""
+    }
+
+    private fun updateNotification(body: String) {
+        _lastBackgroundStatus.value = body
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(body))
+    }
+
+    private fun buildNotification(body: String): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            101,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val overlayIntent = PendingIntent.getActivity(
+            this,
+            102,
+            Intent(this, AurelOverlayActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val remoteInput = RemoteInput.Builder(KEY_REMOTE_REPLY)
+            .setLabel("Scrivi un comando ad Aurel...")
+            .build()
+
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+
+        val remoteCommandPending = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, AurelBackgroundService::class.java).apply { action = ACTION_REMOTE_COMMAND },
+            replyFlags
+        )
+
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Comanda",
+            remoteCommandPending
+        )
+            .addRemoteInput(remoteInput)
+            .build()
+
+        val rearmPending = PendingIntent.getService(
+            this,
+            106,
+            Intent(this, AurelBackgroundService::class.java).apply { action = ACTION_REARM_WAKE_WORD },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val briefingPending = PendingIntent.getService(
+            this,
+            104,
+            Intent(this, AurelBackgroundService::class.java).apply { action = ACTION_QUICK_BRIEFING },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopPending = PendingIntent.getService(
+            this,
+            105,
+            Intent(this, AurelBackgroundService::class.java).apply { action = ACTION_STOP_SERVICE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("AUREL • Maggiordomo Sempre Attivo")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(openAppIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(replyAction)
+            .addAction(android.R.drawable.ic_btn_speak_now, "Parla", overlayIntent)
+
+        if (bootStartedWithoutMicFgs) {
+            builder.addAction(android.R.drawable.ic_btn_speak_now, "Ascolto \"$configuredWakeWord\"", rearmPending)
+        } else {
+            builder.addAction(android.R.drawable.ic_menu_today, "Briefing", briefingPending)
+        }
+
+        return builder
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPending)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        getString(R.string.bg_channel_name),
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = getString(R.string.bg_channel_description)
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        _isRunning.value = false
+        voiceEngine.release()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START_ALWAYS_ON = "com.example.action.START_ALWAYS_ON"
+        const val ACTION_STOP_SERVICE = "com.example.action.STOP_AUREL_BG"
+        const val ACTION_SPEAK_OR_LISTEN = "com.example.action.SPEAK_OR_LISTEN"
+        const val ACTION_REARM_WAKE_WORD = "com.example.action.REARM_WAKE_WORD"
+        const val ACTION_REMOTE_COMMAND = "com.example.action.REMOTE_COMMAND"
+        const val ACTION_QUICK_BRIEFING = "com.example.action.QUICK_BRIEFING"
+        const val ACTION_TRIGGER_WAKE_ALARM = "com.example.action.TRIGGER_WAKE_ALARM"
+        const val EXTRA_WAKE_WORD_ENABLED = "extra_wake_word_enabled"
+        const val EXTRA_ALLOW_MIC_FGS = "extra_allow_mic_fgs"
+        const val EXTRA_REMOTE_TEXT = "extra_remote_text"
+        const val KEY_REMOTE_REPLY = "key_aurel_remote_reply"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _lastBackgroundStatus = MutableStateFlow("Servizio in background pronto")
+        val lastBackgroundStatus: StateFlow<String> = _lastBackgroundStatus.asStateFlow()
+
+        fun startAlwaysOn(context: Context, enableWakeWord: Boolean) {
+            val intent = Intent(context, AurelBackgroundService::class.java).apply {
+                action = ACTION_START_ALWAYS_ON
+                putExtra(EXTRA_WAKE_WORD_ENABLED, enableWakeWord)
+                putExtra(EXTRA_ALLOW_MIC_FGS, true)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startAlwaysOnAfterBoot(context: Context, enableWakeWord: Boolean) {
+            val intent = Intent(context, AurelBackgroundService::class.java).apply {
+                action = ACTION_START_ALWAYS_ON
+                putExtra(EXTRA_WAKE_WORD_ENABLED, enableWakeWord)
+                putExtra(EXTRA_ALLOW_MIC_FGS, false)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stopAlwaysOn(context: Context) {
+            val intent = Intent(context, AurelBackgroundService::class.java).apply {
+                action = ACTION_STOP_SERVICE
+            }
+            context.startService(intent)
+        }
+
+        fun triggerWakeAlarmInBackground(
+            context: Context,
+            hour: Int,
+            minute: Int,
+            autoBriefing: Boolean
+        ) {
+            val intent = Intent(context, AurelBackgroundService::class.java).apply {
+                action = ACTION_TRIGGER_WAKE_ALARM
+                putExtra("extra_alarm_hour", hour)
+                putExtra("extra_alarm_minute", minute)
+                putExtra("extra_auto_briefing", autoBriefing)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+}

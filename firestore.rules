@@ -1,0 +1,505 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Existing AUREL Validation Blueprints ---
+    function isValidButlerProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.butlerId is string && data.butlerId.size() >= 4 && data.butlerId.size() <= 40 &&
+             data.userHonorific is string && data.userHonorific.size() >= 1 && data.userHonorific.size() <= 40 &&
+             data.voiceGender in ['MALE', 'FEMALE'] &&
+             data.continuousListening is bool &&
+             data.wakeWordEnabled is bool &&
+             data.wakeWord is string && data.wakeWord.size() >= 2 && data.wakeWord.size() <= 30 &&
+             data.cityName is string && data.cityName.size() >= 1 && data.cityName.size() <= 80 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.interests is list && data.interests.size() <= 12 &&
+             (data.interests.size() == 0 || data.interests[0] is string) &&
+             (!('externalPhoneProvider' in data) || (data.externalPhoneProvider is string && data.externalPhoneProvider.size() <= 120)) &&
+             (!('externalPhoneNumber' in data) || (data.externalPhoneNumber is string && data.externalPhoneNumber.size() <= 40)) &&
+             data.memoryConsentGranted is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidButlerMemory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.category in ['PREFERENCE', 'ROUTINE', 'FACT', 'INTEREST', 'CONTACT'] &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 500 &&
+             data.source in ['USER', 'AUREL_CONSENTED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAgendaItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             data.itemType in ['APPOINTMENT', 'REMINDER', 'TASK'] &&
+             data.scheduledAtEpochMs is int && data.scheduledAtEpochMs >= 0 &&
+             data.completed is bool &&
+             data.priority in ['HIGH', 'NORMAL', 'LOW'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWakeAlarm(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+             data.hour is int && data.hour >= 0 && data.hour <= 23 &&
+             data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+             data.daysOfWeek is list && data.daysOfWeek.size() <= 7 &&
+             (data.daysOfWeek.size() == 0 || data.daysOfWeek[0] is string) &&
+             data.enabled is bool &&
+             data.voiceGender in ['MALE', 'FEMALE'] &&
+             data.volumePercent is int && data.volumePercent >= 10 && data.volumePercent <= 100 &&
+             data.wakeMode in ['VOICE_AND_CHIME', 'VOICE_ONLY', 'FULL_BRIEFING'] &&
+             data.autoBriefing is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidConversationMessage(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.role in ['USER', 'AUREL'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             (!('visualTopic' in data) || (data.visualTopic is string && data.visualTopic.size() <= 120)) &&
+             (!('visualCategory' in data) || (data.visualCategory is string && data.visualCategory.size() <= 40)) &&
+             data.createdAtEpochMs is int && data.createdAtEpochMs >= 0 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidDailyBriefing(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 20 &&
+             data.greeting is string && data.greeting.size() >= 1 && data.greeting.size() <= 300 &&
+             data.summaryText is string && data.summaryText.size() >= 1 && data.summaryText.size() <= 8000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- MARK AI Validation Blueprints ---
+    function isValidMarkCompanyLead(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+             data.domain is string && data.domain.size() <= 160 &&
+             data.websiteUrl is string && data.websiteUrl.size() <= 400 &&
+             data.category in ['BRAND', 'SPONSOR', 'AGENCY', 'CREATOR_PARTNER', 'ENTERPRISE'] &&
+             data.industry is string && data.industry.size() <= 120 &&
+             data.opportunityScore is int && data.opportunityScore >= 1 && data.opportunityScore <= 100 &&
+             data.compatibilityScore is int && data.compatibilityScore >= 1 && data.compatibilityScore <= 100 &&
+             data.estimatedValueEur is int && data.estimatedValueEur >= 0 && data.estimatedValueEur <= 10000000 &&
+             data.summary is string && data.summary.size() <= 1500 &&
+             data.socialLinks is list && data.socialLinks.size() <= 10 &&
+             (data.socialLinks.size() == 0 || data.socialLinks[0] is string) &&
+             data.dataSourceUrl is string && data.dataSourceUrl.size() <= 400 &&
+             data.verified is bool &&
+             data.status in ['DISCOVERED', 'QUALIFIED', 'OUTREACH_READY', 'CONTACTED', 'NEGOTIATING', 'CLOSED_WON', 'ARCHIVED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMarkContact(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.leadId is string && data.leadId.size() <= 128 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 140 &&
+             data.roleTitle is string && data.roleTitle.size() <= 120 &&
+             data.email is string && data.email.size() <= 200 &&
+             data.sourceUrl is string && data.sourceUrl.size() <= 400 &&
+             data.classification in ['HOT', 'WARM', 'COLD', 'DO_NOT_CONTACT'] &&
+             data.gdprBasis in ['LEGITIMATE_B2B', 'CONSENT_GRANTED', 'PUBLIC_PRESS_CONTACT'] &&
+             data.verified is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMarkDealOffer(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.leadId is string && data.leadId.size() <= 128 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.stage in ['DISCOVERED', 'QUALIFIED', 'PROPOSAL_DRAFT', 'AWAITING_APPROVAL', 'SENT', 'NEGOTIATING', 'WON', 'LOST'] &&
+             data.estimatedValueEur is int && data.estimatedValueEur >= 0 && data.estimatedValueEur <= 10000000 &&
+             data.realizedValueEur is int && data.realizedValueEur >= 0 && data.realizedValueEur <= 10000000 &&
+             data.sponsorTier is string && data.sponsorTier.size() <= 80 &&
+             data.proposalSummary is string && data.proposalSummary.size() <= 3000 &&
+             data.emailSubject is string && data.emailSubject.size() <= 300 &&
+             data.emailDraft is string && data.emailDraft.size() <= 6000 &&
+             data.pricingStrategy is string && data.pricingStrategy.size() <= 2000 &&
+             data.humanApproved is bool &&
+             data.nextFollowUpEpochMs is int && data.nextFollowUpEpochMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMarkOutreachCampaign(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.dealId is string && data.dealId.size() <= 128 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+             data.recipientEmail is string && data.recipientEmail.size() <= 200 &&
+             data.channel in ['EMAIL_INTENT', 'N8N_WEBHOOK', 'AIRTABLE_SYNC', 'SHEETS_SYNC'] &&
+             data.status in ['DRAFT', 'AWAITING_APPROVAL', 'DISPATCHED', 'REPLIED', 'FOLLOW_UP_DUE', 'CONVERTED', 'OPT_OUT'] &&
+             data.gdprCompliant is bool &&
+             data.humanApproved is bool &&
+             data.sentCount is int && data.sentCount >= 0 && data.sentCount <= 1000 &&
+             data.replyCount is int && data.replyCount >= 0 && data.replyCount <= 1000 &&
+             data.followUpDays is int && data.followUpDays >= 1 && data.followUpDays <= 90 &&
+             data.notes is string && data.notes.size() <= 1000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMarkAgentTaskLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.agentRole in ['COORDINATOR', 'RESEARCH_AGENT', 'CONTACT_AGENT', 'ANALYST_AGENT', 'SALES_AGENT', 'OUTREACH_AGENT', 'FOLLOW_UP_AGENT', 'REPORT_AGENT'] &&
+             data.actionTitle is string && data.actionTitle.size() >= 1 && data.actionTitle.size() <= 200 &&
+             data.outcomeSummary is string && data.outcomeSummary.size() <= 1500 &&
+             data.targetCompany is string && data.targetCompany.size() <= 160 &&
+             data.estimatedTokens is int && data.estimatedTokens >= 0 && data.estimatedTokens <= 500000 &&
+             data.status in ['SUCCESS', 'AWAITING_APPROVAL', 'SKIPPED', 'ERROR'] &&
+             data.createdAtEpochMs is int && data.createdAtEpochMs >= 0 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidMarkStrategyInsight(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.metricBasis is string && data.metricBasis.size() <= 500 &&
+             data.recommendation is string && data.recommendation.size() <= 1500 &&
+             data.conversionRatePercent is int && data.conversionRatePercent >= 0 && data.conversionRatePercent <= 100 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- User-Scoped Subcollections ---
+    match /users/{userId} {
+      allow get, delete: if isOwner(userId) && isValidId(userId);
+      allow list, create, update: if false;
+
+      match /butlerProfile/{profileId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(profileId);
+        allow create: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'butlerId', 'userHonorific', 'voiceGender',
+                           'continuousListening', 'wakeWordEnabled', 'wakeWord',
+                           'cityName', 'latitude', 'longitude', 'interests',
+                           'memoryConsentGranted', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'butlerId', 'userHonorific', 'voiceGender',
+                           'continuousListening', 'wakeWordEnabled', 'wakeWord',
+                           'cityName', 'latitude', 'longitude', 'interests',
+                           'externalPhoneProvider', 'externalPhoneNumber',
+                           'memoryConsentGranted', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidButlerProfile(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         isValidButlerProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().butlerId == existing().butlerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'userHonorific', 'voiceGender', 'continuousListening',
+                           'wakeWordEnabled', 'wakeWord', 'cityName', 'latitude',
+                           'longitude', 'interests', 'externalPhoneProvider',
+                           'externalPhoneNumber', 'memoryConsentGranted', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(profileId);
+      }
+
+      match /memories/{memoryId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'category', 'content', 'source', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'category', 'content', 'source', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidButlerMemory(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         isValidButlerMemory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'category', 'content', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      match /agendaItems/{itemId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'itemType', 'scheduledAtEpochMs',
+                           'completed', 'priority', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'notes', 'itemType', 'scheduledAtEpochMs',
+                           'completed', 'priority', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAgendaItem(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidAgendaItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'notes', 'itemType', 'scheduledAtEpochMs',
+                           'completed', 'priority', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /wakeAlarms/{alarmId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(alarmId);
+        allow create: if isOwner(userId) &&
+                         isValidId(alarmId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'label', 'hour', 'minute', 'daysOfWeek', 'enabled',
+                           'voiceGender', 'volumePercent', 'wakeMode', 'autoBriefing',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'hour', 'minute', 'daysOfWeek', 'enabled',
+                           'voiceGender', 'volumePercent', 'wakeMode', 'autoBriefing',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWakeAlarm(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(alarmId) &&
+                         isValidWakeAlarm(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'hour', 'minute', 'daysOfWeek', 'enabled',
+                           'voiceGender', 'volumePercent', 'wakeMode', 'autoBriefing', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(alarmId);
+      }
+
+      match /conversations/{messageId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'role', 'text', 'createdAtEpochMs', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'role', 'text', 'visualTopic', 'visualCategory',
+                           'createdAtEpochMs', 'createdAt'
+                         ]) &&
+                         isValidConversationMessage(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      match /briefings/{briefingId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(briefingId);
+        allow create: if isOwner(userId) &&
+                         isValidId(briefingId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'greeting', 'summaryText', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'greeting', 'summaryText', 'createdAt'
+                         ]) &&
+                         isValidDailyBriefing(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(briefingId);
+      }
+
+      // --- MARK AI User-Scoped Subcollections ---
+      match /markLeads/{leadId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(leadId);
+        allow create: if isOwner(userId) &&
+                         isValidId(leadId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'companyName', 'domain', 'websiteUrl', 'category', 'industry',
+                           'opportunityScore', 'compatibilityScore', 'estimatedValueEur', 'summary',
+                           'socialLinks', 'dataSourceUrl', 'verified', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'companyName', 'domain', 'websiteUrl', 'category', 'industry',
+                           'opportunityScore', 'compatibilityScore', 'estimatedValueEur', 'summary',
+                           'socialLinks', 'dataSourceUrl', 'verified', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMarkCompanyLead(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(leadId) &&
+                         isValidMarkCompanyLead(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'companyName', 'domain', 'websiteUrl', 'category', 'industry',
+                           'opportunityScore', 'compatibilityScore', 'estimatedValueEur', 'summary',
+                           'socialLinks', 'dataSourceUrl', 'verified', 'status', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(leadId);
+      }
+
+      match /markContacts/{contactId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(contactId);
+        allow create: if isOwner(userId) &&
+                         isValidId(contactId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'leadId', 'companyName', 'fullName', 'roleTitle', 'email',
+                           'sourceUrl', 'classification', 'gdprBasis', 'verified', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'leadId', 'companyName', 'fullName', 'roleTitle', 'email',
+                           'sourceUrl', 'classification', 'gdprBasis', 'verified', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMarkContact(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(contactId) &&
+                         isValidMarkContact(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'leadId', 'companyName', 'fullName', 'roleTitle', 'email',
+                           'sourceUrl', 'classification', 'gdprBasis', 'verified', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(contactId);
+      }
+
+      match /markDeals/{dealId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(dealId);
+        allow create: if isOwner(userId) &&
+                         isValidId(dealId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'leadId', 'companyName', 'title', 'stage', 'estimatedValueEur',
+                           'realizedValueEur', 'sponsorTier', 'proposalSummary', 'emailSubject',
+                           'emailDraft', 'pricingStrategy', 'humanApproved', 'nextFollowUpEpochMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'leadId', 'companyName', 'title', 'stage', 'estimatedValueEur',
+                           'realizedValueEur', 'sponsorTier', 'proposalSummary', 'emailSubject',
+                           'emailDraft', 'pricingStrategy', 'humanApproved', 'nextFollowUpEpochMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMarkDealOffer(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(dealId) &&
+                         isValidMarkDealOffer(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'leadId', 'companyName', 'title', 'stage', 'estimatedValueEur',
+                           'realizedValueEur', 'sponsorTier', 'proposalSummary', 'emailSubject',
+                           'emailDraft', 'pricingStrategy', 'humanApproved', 'nextFollowUpEpochMs',
+                           'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(dealId);
+      }
+
+      match /markCampaigns/{campaignId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(campaignId);
+        allow create: if isOwner(userId) &&
+                         isValidId(campaignId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dealId', 'companyName', 'recipientEmail', 'channel', 'status',
+                           'gdprCompliant', 'humanApproved', 'sentCount', 'replyCount', 'followUpDays',
+                           'notes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dealId', 'companyName', 'recipientEmail', 'channel', 'status',
+                           'gdprCompliant', 'humanApproved', 'sentCount', 'replyCount', 'followUpDays',
+                           'notes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMarkOutreachCampaign(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(campaignId) &&
+                         isValidMarkOutreachCampaign(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dealId', 'companyName', 'recipientEmail', 'channel', 'status',
+                           'gdprCompliant', 'humanApproved', 'sentCount', 'replyCount',
+                           'followUpDays', 'notes', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(campaignId);
+      }
+
+      match /markLogs/{logId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'agentRole', 'actionTitle', 'outcomeSummary',
+                           'targetCompany', 'estimatedTokens', 'status', 'createdAtEpochMs', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'agentRole', 'actionTitle', 'outcomeSummary',
+                           'targetCompany', 'estimatedTokens', 'status', 'createdAtEpochMs', 'createdAt'
+                         ]) &&
+                         isValidMarkAgentTaskLog(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      match /markInsights/{insightId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(insightId);
+        allow create: if isOwner(userId) &&
+                         isValidId(insightId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'metricBasis', 'recommendation', 'conversionRatePercent', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'metricBasis', 'recommendation', 'conversionRatePercent', 'createdAt'
+                         ]) &&
+                         isValidMarkStrategyInsight(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(insightId);
+      }
+    }
+  }
+}
