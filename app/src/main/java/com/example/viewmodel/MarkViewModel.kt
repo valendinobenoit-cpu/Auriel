@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.ai.AiEngineMode
 import com.example.ai.AiTelemetrySnapshot
 import com.example.ai.FreeLlmApiClient
 import com.example.ai.FreeLlmConfig
@@ -584,6 +585,29 @@ class MarkViewModel(
             )
             _markBanner.value = result.detail
             _activeAgentActivity.value = null
+        }
+    }
+
+    fun setAiEngineMode(mode: AiEngineMode) {
+        viewModelScope.launch {
+            val updated = freeLlmConfig.value.copy(engineMode = mode)
+            prefsStore.saveFreeLlmConfig(updated)
+            unifiedAi.updateConfig(updated)
+            _freeLlmTestStatus.value = "Motore selezionato: ${mode.labelIt}"
+            _markBanner.value = "Motore AI impostato su ${mode.labelIt}."
+        }
+    }
+
+    fun testActiveAiEngine() {
+        viewModelScope.launch {
+            val curr = freeLlmConfig.value
+            _freeLlmTestStatus.value = "Test reale su ${curr.engineMode.labelIt} in corso..."
+            val res = unifiedAi.runLiveDiagnosticCheck()
+            res.onSuccess { detail ->
+                _freeLlmTestStatus.value = "Test riuscito • $detail"
+            }.onFailure { err ->
+                _freeLlmTestStatus.value = "Errore test AI: ${err.localizedMessage ?: "Verifica connessione"}"
+            }
         }
     }
 

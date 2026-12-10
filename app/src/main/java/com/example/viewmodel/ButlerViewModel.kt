@@ -567,7 +567,7 @@ class ButlerViewModel(
                     }
                 }
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Errore nella comunicazione con FreeLLMAPI."
+                val msg = err.localizedMessage ?: "Errore momentaneo nella risposta AI. Riprova tra un istante."
                 _statusBanner.value = msg
             }
         }

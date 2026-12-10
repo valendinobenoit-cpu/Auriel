@@ -159,7 +159,7 @@ fun DashboardScreen(
     socialPosts: List<SocialPost> = emptyList(),
     auditLogs: List<EmployeeAuditEntry> = emptyList(),
     capabilities: DeviceCapabilitiesSnapshot = DeviceCapabilitiesSnapshot(),
-    activeAiProvider: String = "FreeLLMAPI (49 AI)",
+    activeAiProvider: String = "Gemini AI Integrato",
     onStartAutonomousGoal: (String) -> Unit = {},
     onStopAllAutonomous: () -> Unit = {},
     onRunProactiveScan: () -> Unit = {},

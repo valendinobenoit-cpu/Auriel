@@ -2,9 +2,13 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiEngineMode
+import com.example.ai.FirebaseAiJsonResult
 import com.example.ai.FreeLlmApiClient
 import com.example.ai.FreeLlmConfig
+import com.example.ai.InAppFreeLlmProvider
 import com.example.ai.IntegrationsPreferencesStore
+import com.example.ai.UnifiedAiEngine
 import com.example.voice.WakeWordParser
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -186,25 +190,84 @@ class FreeLlmAndWakeWordTest {
     }
 
     @Test
-    fun `unified ai precompiles all 49 FreeLLMAPI providers by default with zero Firebase`() = runTest {
+    fun `unified ai defaults to integrated Gemini AI and routes zero-config requests without localhost`() = runTest {
         val defaultCfg = FreeLlmConfig()
         assertEquals(49, defaultCfg.inAppProviders.size)
-        assertTrue(defaultCfg.isFreeLlmConfigured)
-        assertTrue(defaultCfg.readyInAppProviders.isNotEmpty())
 
-        val engine = com.example.ai.UnifiedAiEngine()
-        assertTrue(engine.telemetry.value.lastProviderLabel.contains("FreeLLMAPI"))
+        var capturedUserPrompt = ""
+        val engine = com.example.ai.UnifiedAiEngine(
+            firebaseGeneratorOverride = { _, userPrompt, _, _ ->
+                capturedUserPrompt = userPrompt
+                Result.success(
+                    com.example.ai.FirebaseAiJsonResult(
+                        jsonText = """{"spokenReply":"Pronto subito, signore.","actionType":"NONE"}""",
+                        modelUsed = "gemini-4-hydrogen",
+                        estimatedTokens = 24
+                    )
+                )
+            }
+        )
+        assertEquals("Auto • Gemini AI Integrato", engine.telemetry.value.lastProviderLabel)
 
-        // When all providers are explicitly cleared and offline, returns clean Italian FreeLLMAPI error without Firebase
-        engine.updateConfig(FreeLlmConfig(baseUrl = "", apiKey = "", inAppProviders = emptyList()))
         val res = engine.generateStructuredJson(
             systemPrompt = "Test",
-            userPrompt = "Ciao"
+            userPrompt = "Ciao Aurel"
         )
-        assertTrue(res.isFailure)
-        val msg = res.exceptionOrNull()?.message.orEmpty()
-        assertTrue("Expected Italian FreeLLMAPI message, got: $msg", msg.contains("FreeLLMAPI"))
-        assertTrue("Must never reference Firebase, got: $msg", !msg.contains("Firebase", ignoreCase = true))
+        assertTrue("Expected zero-config Gemini AI success, got: ${res.exceptionOrNull()}", res.isSuccess)
+        assertEquals("Ciao Aurel", capturedUserPrompt)
+        assertTrue(res.getOrThrow().contains("Pronto subito, signore."))
+        assertEquals("Gemini AI (gemini-4-hydrogen)", engine.telemetry.value.lastProviderLabel)
+        assertEquals(1, engine.telemetry.value.totalRequests)
+    }
+
+    @Test
+    fun `unified ai automatically falls back to integrated Gemini AI when a keyed provider returns 402`() = runTest {
+        val failingServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        failingServer.createContext("/v1/chat/completions") { exchange ->
+            val body = """{"object":"error","message":"billing_no_api_budget_configured"}""".toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(402, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        failingServer.start()
+        try {
+            val engine = com.example.ai.UnifiedAiEngine(
+                firebaseGeneratorOverride = { _, _, _, _ ->
+                    Result.success(
+                        com.example.ai.FirebaseAiJsonResult(
+                            jsonText = """{"spokenReply":"Risposta garantita da Gemini integrato."}""",
+                            modelUsed = "gemini-3.5-flash-lite",
+                            estimatedTokens = 18
+                        )
+                    )
+                }
+            )
+            engine.updateConfig(
+                FreeLlmConfig(
+                    inAppProviders = listOf(
+                        com.example.ai.InAppFreeLlmProvider(
+                            id = "mistral_test",
+                            presetId = "mistral",
+                            name = "Mistral AI",
+                            baseUrl = "http://127.0.0.1:${failingServer.address.port}/v1",
+                            apiKey = "expired-key",
+                            modelId = "mistral-small-latest",
+                            enabled = true
+                        )
+                    )
+                )
+            )
+
+            val res = engine.generateStructuredJson(
+                systemPrompt = "Rispondi in JSON",
+                userPrompt = "Buonasera"
+            )
+            assertTrue("Expected fallback to Gemini AI to succeed", res.isSuccess)
+            assertTrue(res.getOrThrow().contains("Risposta garantita da Gemini integrato."))
+            assertEquals("Gemini AI (gemini-3.5-flash-lite)", engine.telemetry.value.lastProviderLabel)
+        } finally {
+            failingServer.stop(0)
+        }
     }
 
     @Test
@@ -365,5 +428,151 @@ class FreeLlmAndWakeWordTest {
             "https://open.bigmodel.cn/api/paas/v4",
             FreeLlmApiClient.normalizeBaseV1Url("https://open.bigmodel.cn/api/paas/v4")
         )
+    }
+
+    @Test
+    fun `gemini only mode routes directly to Firebase AI without touching FreeLLMAPI endpoints`() = runTest {
+        var freeLlmHits = 0
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions") { exchange ->
+            freeLlmHits++
+            val body = """{"choices":[{"message":{"content":"{\"spokenReply\":\"FreeLLM\"}"}}]}""".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val engine = UnifiedAiEngine(
+                firebaseGeneratorOverride = { _, _, _, _ ->
+                    Result.success(
+                        FirebaseAiJsonResult(
+                            jsonText = """{"spokenReply":"Risposta diretta Gemini AI."}""",
+                            modelUsed = "gemini-4-hydrogen",
+                            estimatedTokens = 15
+                        )
+                    )
+                }
+            )
+            engine.updateConfig(
+                FreeLlmConfig(
+                    engineMode = AiEngineMode.GEMINI_ONLY,
+                    baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                    inAppProviders = listOf(
+                        InAppFreeLlmProvider(
+                            id = "p_groq",
+                            presetId = "groq",
+                            name = "Groq",
+                            baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                            apiKey = "test-key",
+                            modelId = "llama-3.3-70b-versatile",
+                            enabled = true
+                        )
+                    )
+                )
+            )
+            assertEquals("Gemini AI Integrato", engine.telemetry.value.lastProviderLabel)
+            val res = engine.generateStructuredJson("System", "Ciao")
+            assertTrue(res.isSuccess)
+            assertTrue(res.getOrThrow().contains("Risposta diretta Gemini AI."))
+            assertEquals(0, freeLlmHits)
+            assertEquals(0, engine.telemetry.value.freeLlmRequests)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `freellmapi only mode returns clear message when unkeyed and never calls Firebase`() = runTest {
+        var firebaseCalled = false
+        val engine = UnifiedAiEngine(
+            firebaseGeneratorOverride = { _, _, _, _ ->
+                firebaseCalled = true
+                Result.success(FirebaseAiJsonResult("""{"ok":true}""", "gemini-4-hydrogen", 5))
+            }
+        )
+        engine.updateConfig(
+            FreeLlmConfig(
+                engineMode = AiEngineMode.FREELMMAPI_ONLY,
+                baseUrl = "",
+                inAppProviders = listOf(
+                    InAppFreeLlmProvider(
+                        id = "p_unkeyed",
+                        presetId = "groq",
+                        name = "Groq",
+                        baseUrl = "https://api.groq.com/openai/v1",
+                        apiKey = "",
+                        modelId = "llama-3.3-70b-versatile",
+                        enabled = true
+                    )
+                )
+            )
+        )
+        assertEquals("FreeLLMAPI (49 AI)", engine.telemetry.value.lastProviderLabel)
+        val res = engine.generateStructuredJson("System", "Ciao")
+        assertTrue(res.isFailure)
+        assertTrue(!firebaseCalled)
+        val msg = res.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Unexpected error message: $msg", msg.contains("Nessun provider FreeLLMAPI dispone di una chiave API"))
+    }
+
+    @Test
+    fun `freellmapi only mode and live diagnostic check work against active keyed provider`() = runTest {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions") { exchange ->
+            val body = """
+                {
+                  "model": "llama-3.3-70b-versatile",
+                  "choices": [{"message": {"content": "{\"status\":\"OK\",\"message\":\"Router FreeLLMAPI operativo al 100%.\"}"}}],
+                  "usage": {"total_tokens": 31}
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val engine = UnifiedAiEngine()
+            engine.updateConfig(
+                FreeLlmConfig(
+                    engineMode = AiEngineMode.FREELMMAPI_ONLY,
+                    inAppProviders = listOf(
+                        InAppFreeLlmProvider(
+                            id = "groq_live",
+                            presetId = "groq",
+                            name = "Groq",
+                            baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                            apiKey = "live-test-key",
+                            modelId = "llama-3.3-70b-versatile",
+                            enabled = true
+                        )
+                    )
+                )
+            )
+
+            val diag = engine.runLiveDiagnosticCheck()
+            assertTrue("Expected diagnostic check to pass: ${diag.exceptionOrNull()}", diag.isSuccess)
+            val summary = diag.getOrThrow()
+            assertTrue("Summary should include FreeLLMAPI provider: $summary", summary.contains("FreeLLMAPI (Groq"))
+            assertTrue("Summary should include latency: $summary", summary.contains("ms):"))
+            assertTrue("Summary should include model message: $summary", summary.contains("Router FreeLLMAPI operativo al 100%."))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `integrations store persists selected AiEngineMode across saves`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = IntegrationsPreferencesStore(context)
+
+        store.saveAiEngineMode(AiEngineMode.FREELMMAPI_ONLY)
+        assertEquals(AiEngineMode.FREELMMAPI_ONLY, store.freeLlmConfig.first().engineMode)
+
+        store.saveAiEngineMode(AiEngineMode.GEMINI_ONLY)
+        assertEquals(AiEngineMode.GEMINI_ONLY, store.freeLlmConfig.first().engineMode)
+
+        store.saveAiEngineMode(AiEngineMode.AUTO)
+        assertEquals(AiEngineMode.AUTO, store.freeLlmConfig.first().engineMode)
     }
 }

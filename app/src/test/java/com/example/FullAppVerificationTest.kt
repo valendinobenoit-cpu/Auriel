@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,8 +12,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiEngineMode
+import com.example.ai.AiTelemetrySnapshot
 import com.example.ai.ButlerAiRepository
+import com.example.ai.FirebaseAiJsonResult
 import com.example.ai.FreeLlmConfig
+import com.example.ai.MarkConnectorConfig
 import com.example.ai.UnifiedAiEngine
 import com.example.alarm.ButlerAlarmScheduler
 import com.example.control.DeviceCapabilitiesSnapshot
@@ -47,6 +53,9 @@ import com.example.model.WeatherSnapshot
 import com.example.model.WorkDocument
 import com.example.model.WorkOverviewReport
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.MarkAiScreen
+import com.example.ui.screens.MarkSection
+import com.example.ui.screens.MemoryAndIdentityScreen
 import com.example.ui.screens.WakeAlarmScreen
 import com.example.ui.theme.AurelTheme
 import com.example.viewmodel.ButlerViewModel
@@ -369,5 +378,113 @@ class FullAppVerificationTest {
             server.stop(0)
             db.close()
         }
+    }
+
+    @Test
+    fun `mark ai and identity screens switch between Auto Gemini and FreeLLMAPI and run live diagnostic`() {
+        var currentMode by androidx.compose.runtime.mutableStateOf(AiEngineMode.AUTO)
+        var diagnosticStatus by androidx.compose.runtime.mutableStateOf<String?>(null)
+        val engine = UnifiedAiEngine(
+            firebaseGeneratorOverride = { _, _, _, _ ->
+                Result.success(
+                    FirebaseAiJsonResult(
+                        jsonText = """{"status":"OK","message":"Motore AI Gemini operativo al 100%."}""",
+                        modelUsed = "gemini-4-hydrogen",
+                        estimatedTokens = 20
+                    )
+                )
+            }
+        )
+
+        composeRule.setContent {
+            AurelTheme {
+                androidx.compose.foundation.layout.Column {
+                    androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.weight(1f)) {
+                        MarkAiScreen(
+                            leads = emptyList(),
+                            contacts = emptyList(),
+                            deals = emptyList(),
+                            campaigns = emptyList(),
+                            logs = emptyList(),
+                            insights = emptyList(),
+                            reportSummary = com.example.model.MarkReportSummary(),
+                            freeLlmConfig = FreeLlmConfig(engineMode = currentMode),
+                            connectorConfig = MarkConnectorConfig(),
+                            aiTelemetry = AiTelemetrySnapshot(),
+                            activeAgentActivity = null,
+                            isRunningPipeline = false,
+                            freeLlmTestStatus = diagnosticStatus,
+                            followUpRecommendation = null,
+                            onDismissFollowUp = {},
+                            onRunMission = { _, _ -> },
+                            onGenerateProposal = { _, _ -> },
+                            onUpdateDealStage = { _, _, _ -> },
+                            onGenerateFollowUp = {},
+                            onApproveAndSendEmail = { _, _, _ -> },
+                            onRecordReply = { _, _ -> },
+                            onMarkOptOut = {},
+                            onGenerateInsight = {},
+                            onSyncToConnector = { _, _, _ -> },
+                            onDeleteLead = {},
+                            onSaveFreeLlm = {},
+                            onTestFreeLlm = { _, _ -> },
+                            onSaveConnectors = {},
+                            onSelectAiEngineMode = { mode ->
+                                currentMode = mode
+                                engine.updateConfig(FreeLlmConfig(engineMode = mode))
+                            },
+                            onTestActiveAiEngine = {
+                                diagnosticStatus = kotlinx.coroutines.runBlocking {
+                                    engine.runLiveDiagnosticCheck().getOrElse { "Errore: ${it.message}" }
+                                }
+                            },
+                            requestedSection = MarkSection.CONNECTORS
+                        )
+                    }
+                    androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.weight(1f)) {
+                        MemoryAndIdentityScreen(
+                            profile = null,
+                            memories = emptyList(),
+                            isOnline = true,
+                            speechSupported = true,
+                            activeAiProvider = "Auto • Gemini AI Integrato",
+                            selectedEngineMode = currentMode,
+                            onSelectEngineMode = { mode ->
+                                currentMode = mode
+                                engine.updateConfig(FreeLlmConfig(engineMode = mode))
+                            },
+                            onUpdateProfile = { _, _, _, _, _, _, _, _, _, _ -> },
+                            onAddMemory = { _, _ -> },
+                            onUpdateMemory = { _, _, _ -> },
+                            onDeleteMemory = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Switch to GEMINI_ONLY via MarkAiScreen chip and run live diagnostic
+        composeRule.onNodeWithTag("ai_mode_chip_gemini_only").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AiEngineMode.GEMINI_ONLY, currentMode)
+
+        composeRule.onNodeWithTag("test_active_ai_engine_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(diagnosticStatus.orEmpty().contains("Motore AI Gemini operativo al 100%."))
+
+        // 2. Switch to FREELMMAPI_ONLY via Identity screen chip
+        composeRule.onNodeWithTag("identity_ai_mode_freelmmapi_only").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AiEngineMode.FREELMMAPI_ONLY, currentMode)
+
+        // 3. Switch back to AUTO via Identity screen chip and verify 49 AI router toggle expands
+        composeRule.onNodeWithTag("identity_ai_mode_auto").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AiEngineMode.AUTO, currentMode)
+
+        composeRule.onNodeWithTag("toggle_freellmapi_router_list_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inapp_provider_search_input").performScrollTo().assertIsDisplayed()
     }
 }

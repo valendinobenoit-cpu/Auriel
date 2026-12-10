@@ -32,6 +32,17 @@ import java.util.concurrent.atomic.AtomicReference
 
 val Context.integrationsDataStore: DataStore<Preferences> by preferencesDataStore(name = "aurel_mark_integrations")
 
+enum class AiEngineMode(val labelIt: String) {
+    AUTO("Auto (Gemini + FreeLLMAPI)"),
+    GEMINI_ONLY("Gemini AI"),
+    FREELMMAPI_ONLY("FreeLLMAPI (49 AI)");
+
+    companion object {
+        fun fromRaw(raw: String?): AiEngineMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
 data class InAppFreeLlmProvider(
     val id: String,
     val presetId: String,
@@ -102,8 +113,8 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("aimlapi", "AI/ML API", "https://api.aimlapi.com/v1", "gpt-4o-mini", "Gateway multi-modello • aimlapi.com"),
         FreeLlmProviderPreset("requesty", "Requesty", "https://router.requesty.ai/v1", "openai/gpt-4o-mini", "Router LLM unificato • requesty.ai"),
         FreeLlmProviderPreset("venice", "Venice AI", "https://api.venice.ai/api/v1", "llama-3.3-70b", "Privacy inference • venice.ai"),
-        FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Endpoint open comunitario • pollinations.ai", allowsKeyless = true),
-        FreeLlmProviderPreset("custom", "Locale / :3001", "http://127.0.0.1:3001/v1", "auto", "Gateway FreeLLMAPI locale o personalizzato (/v1)", allowsKeyless = true)
+        FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Endpoint open comunitario • pollinations.ai"),
+        FreeLlmProviderPreset("custom", "Gateway Personalizzato", "https://api.example.com/v1", "auto", "Gateway OpenAI-compat personalizzato (/v1)")
     )
 
     fun findById(id: String): FreeLlmProviderPreset? = presets.firstOrNull { it.id == id }
@@ -129,7 +140,7 @@ object FreeLlmProviderCatalog {
             "openrouter" -> BuildConfig.OPENROUTER_API_KEY
             "sambanova" -> BuildConfig.SAMBANOVA_API_KEY
             "mistral" -> BuildConfig.MISTRAL_API_KEY
-            "gemini_openai" -> BuildConfig.GEMINI_API_KEY
+            "gemini_openai" -> ""
             "github" -> BuildConfig.GITHUB_MODELS_TOKEN
             "nvidia" -> BuildConfig.NVIDIA_API_KEY
             "together" -> BuildConfig.TOGETHER_API_KEY
@@ -158,6 +169,7 @@ object FreeLlmProviderCatalog {
 }
 
 data class FreeLlmConfig(
+    val engineMode: AiEngineMode = AiEngineMode.AUTO,
     val baseUrl: String = FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.FREELMMAPI_BASE_URL),
     val apiKey: String = FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.FREELMMAPI_API_KEY),
     val modelId: String = "auto",
@@ -232,6 +244,7 @@ data class FreeLlmChatResult(
 
 class IntegrationsPreferencesStore(private val context: Context) {
     private object Keys {
+        val AI_ENGINE_MODE = stringPreferencesKey("aurel_ai_engine_mode")
         val FREE_LLM_BASE_URL = stringPreferencesKey("freellm_base_url")
         val FREE_LLM_API_KEY = stringPreferencesKey("freellm_api_key")
         val FREE_LLM_MODEL_ID = stringPreferencesKey("freellm_model_id")
@@ -293,6 +306,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
         }
 
         FreeLlmConfig(
+            engineMode = AiEngineMode.fromRaw(prefs[Keys.AI_ENGINE_MODE]),
             baseUrl = effectiveBaseUrl,
             apiKey = effectiveKey,
             modelId = prefs[Keys.FREE_LLM_MODEL_ID]?.ifBlank { "auto" } ?: "auto",
@@ -349,12 +363,19 @@ class IntegrationsPreferencesStore(private val context: Context) {
 
     suspend fun saveFreeLlmConfig(config: FreeLlmConfig) {
         context.integrationsDataStore.edit { prefs ->
+            prefs[Keys.AI_ENGINE_MODE] = config.engineMode.name
             prefs[Keys.FREE_LLM_BASE_URL] = config.baseUrl.trim()
             prefs[Keys.FREE_LLM_API_KEY] = config.apiKey.trim()
             prefs[Keys.FREE_LLM_MODEL_ID] = config.modelId.trim().ifBlank { "auto" }
             prefs[Keys.FREE_LLM_MODELS_CSV] = config.lastDiscoveredModels.joinToString(",")
             prefs[Keys.FREE_LLM_CONN_OK] = config.lastConnectionOk
             prefs[Keys.IN_APP_PROVIDERS_JSON] = encodeInAppProviders(config.inAppProviders)
+        }
+    }
+
+    suspend fun saveAiEngineMode(mode: AiEngineMode) {
+        context.integrationsDataStore.edit { prefs ->
+            prefs[Keys.AI_ENGINE_MODE] = mode.name
         }
     }
 

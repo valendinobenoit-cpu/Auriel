@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -51,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.ai.AiEngineMode
 import com.example.ai.PrivacyConsentConfig
 import com.example.control.DeviceCapabilitiesSnapshot
 import com.example.model.ButlerMemory
@@ -76,7 +79,9 @@ fun MemoryAndIdentityScreen(
     memories: List<ButlerMemory>,
     isOnline: Boolean,
     speechSupported: Boolean,
-    activeAiProvider: String = "FreeLLMAPI (49 AI)",
+    activeAiProvider: String = "Auto • Gemini AI Integrato",
+    selectedEngineMode: AiEngineMode = AiEngineMode.AUTO,
+    onSelectEngineMode: (AiEngineMode) -> Unit = {},
     onOpenFreeLlmConfig: () -> Unit = {},
     onUpdateProfile: (
         honorific: String,
@@ -220,16 +225,37 @@ fun MemoryAndIdentityScreen(
 
                     IdentityRow("Numero Identificativo Univoco", profile?.butlerId?.ifBlank { "In assegnazione..." } ?: "In assegnazione...")
                     IdentityRow("Tipologia ID", "Identificativo assistente digitale (non numero telefonico)")
-                    IdentityRow("Motore AI Attivo", "$activeAiProvider • 49 AI precompilate")
+                    IdentityRow("Motore AI Attivo", "$activeAiProvider • Pronto all'uso")
                     IdentityRow("Stato Sistema", if (speechSupported) "Operativo • Riconoscimento Vocale Attivo" else "Operativo • Voce testuale")
                     IdentityRow("Lingua Principale", "Italiano (it-IT)")
                     IdentityRow("Voce Selezionata", "${voiceGender.labelIt} (${voiceGender.descriptionIt})")
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onOpenFreeLlmConfig,
-                        modifier = Modifier.testTag("open_freellmapi_config_button")
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "MOTORE AI ATTIVO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = IceBlue
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Stato 49 AI FreeLLMAPI", color = IceBlue)
+                        AiEngineMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = selectedEngineMode == mode,
+                                onClick = { onSelectEngineMode(mode) },
+                                label = { Text(mode.labelIt) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = EmeraldVerified,
+                                    selectedLabelColor = ObsidianBlack,
+                                    containerColor = SurfaceElevated,
+                                    labelColor = BrushedSilver
+                                ),
+                                modifier = Modifier.testTag("identity_ai_mode_${mode.name.lowercase()}")
+                            )
+                        }
                     }
                 }
             }
@@ -299,25 +325,20 @@ fun MemoryAndIdentityScreen(
                         Text("Connessioni & Integrazioni", style = MaterialTheme.typography.titleMedium, color = PureWhite)
                     }
                     Spacer(Modifier.height(8.dp))
-                    IdentityRow("Motore AI (Solo FreeLLMAPI)", activeAiProvider)
+                    IdentityRow("Motore AI", "$activeAiProvider (Attivo)")
                     IdentityRow("Meteo in tempo reale", "Collegato (Open-Meteo API)")
                     IdentityRow("Notizie & Fonti", "Collegato (ANSA & BBC RSS)")
                     IdentityRow("Mercati & Valute", "Collegato (BCE Frankfurter & CoinGecko)")
                     IdentityRow("Foto Autentiche", "Collegato (Wikipedia / Wikimedia REST)")
                     IdentityRow("Gmail API (OAuth)", "Non collegata — disponibile apertura client email")
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onOpenFreeLlmConfig) {
-                            Text("Stato 49 AI FreeLLMAPI", color = IceBlue)
+                    OutlinedButton(
+                        onClick = {
+                            val emailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
+                            context.startActivity(emailIntent)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val emailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
-                                context.startActivity(emailIntent)
-                            }
-                        ) {
-                            Text("Client Email", color = BrushedSilver)
-                        }
+                    ) {
+                        Text("Client Email", color = BrushedSilver)
                     }
                 }
             }

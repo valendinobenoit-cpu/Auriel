@@ -71,6 +71,7 @@ import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.MarkMultiAgentEngine
 import com.example.ai.PrivacyConsentConfig
 import com.example.ai.UnifiedAiEngine
+import com.example.ai.configureAppCheck
 import com.example.ui.components.PrivacyConsentBanner
 import com.example.ui.components.PrivacyPolicyDialog
 import kotlinx.coroutines.launch
@@ -122,6 +123,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        configureAppCheck(this, intent)
         handleWakeIntent(intent)
 
         enableEdgeToEdge()
@@ -313,34 +315,8 @@ private fun MainButlerShell(
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(sharedPrefsStore, sharedUnifiedAi) {
-        sharedUnifiedAi.setOnAutoConfigured { cfg ->
-            appScope.launch { sharedPrefsStore.saveFreeLlmConfig(cfg) }
-        }
-        var startupDiscoveryTried = false
         sharedPrefsStore.freeLlmConfig.collect { cfg ->
             sharedUnifiedAi.updateConfig(cfg)
-            val hasDirectKeyOrServer = cfg.hasExternalServerConfigured ||
-                cfg.activeInAppProviders.any {
-                    it.apiKey.isNotBlank() || (it.baseUrl.startsWith("http://") && !it.id.startsWith("builtin_custom"))
-                }
-            if (!startupDiscoveryTried && !hasDirectKeyOrServer) {
-                startupDiscoveryTried = true
-                appScope.launch {
-                    val discovered = sharedUnifiedAi.discoverFreeLlmServer(cfg.apiKey)
-                    if (discovered.isSuccess) {
-                        val (url, models) = discovered.getOrThrow()
-                        val updated = cfg.copy(
-                            baseUrl = url,
-                            modelId = cfg.modelId.takeIf { it.isNotBlank() && it != "auto" }
-                                ?: models.firstOrNull()
-                                ?: "auto",
-                            lastDiscoveredModels = models,
-                            lastConnectionOk = true
-                        )
-                        sharedPrefsStore.saveFreeLlmConfig(updated)
-                    }
-                }
-            }
         }
     }
 
@@ -388,20 +364,11 @@ private fun MainButlerShell(
 
     LaunchedEffect(statusBanner) {
         statusBanner?.let { msg ->
-            if (msg.contains("FreeLLMAPI", ignoreCase = true)) {
-                val res = snackbarHostState.showSnackbar(
-                    message = msg,
-                    actionLabel = "Stato AI",
-                    withDismissAction = true,
-                    duration = SnackbarDuration.Long
-                )
-                if (res == SnackbarResult.ActionPerformed) {
-                    requestedMarkSection = com.example.ui.screens.MarkSection.CONNECTORS
-                    selectedTab = AurelTab.MARK
-                }
-            } else {
-                snackbarHostState.showSnackbar(msg)
-            }
+            snackbarHostState.showSnackbar(
+                message = msg,
+                withDismissAction = true,
+                duration = SnackbarDuration.Short
+            )
             viewModel.clearBanner()
         }
     }
@@ -863,6 +830,12 @@ private fun MainButlerShell(
                                 onRemoveInAppProvider = { id ->
                                     markViewModel.removeInAppProvider(id)
                                 },
+                                onSelectAiEngineMode = { mode ->
+                                    markViewModel.setAiEngineMode(mode)
+                                },
+                                onTestActiveAiEngine = {
+                                    markViewModel.testActiveAiEngine()
+                                },
                                 requestedSection = requestedMarkSection,
                                 onConsumedRequestedSection = { requestedMarkSection = null }
                             )
@@ -895,6 +868,10 @@ private fun MainButlerShell(
                                 isOnline = isOnline,
                                 speechSupported = viewModel.voiceEngine.isSpeechRecognitionSupported,
                                 activeAiProvider = aiTelemetry.lastProviderLabel,
+                                selectedEngineMode = freeLlmConfig.engineMode,
+                                onSelectEngineMode = { mode ->
+                                    markViewModel.setAiEngineMode(mode)
+                                },
                                 onOpenFreeLlmConfig = {
                                     requestedMarkSection = com.example.ui.screens.MarkSection.CONNECTORS
                                     selectedTab = AurelTab.MARK

@@ -112,7 +112,7 @@ fun AurelCoreScreen(
     morningBriefing: MorningBriefing?,
     isOnline: Boolean,
     canReplaySpeech: Boolean,
-    activeAiProvider: String = "FreeLLMAPI (49 AI)",
+    activeAiProvider: String = "Gemini AI Integrato",
     markAgentActivity: String? = null,
     onMicClick: (Boolean) -> Unit,
     onInterruptClick: () -> Unit,
@@ -235,7 +235,7 @@ fun AurelCoreScreen(
                         onClick = if (!markAgentActivity.isNullOrBlank()) {
                             onOpenMarkAiTab
                         } else {
-                            onOpenFreeLlmConfig
+                            onOpenIdentitySettings
                         }
                     )
                 }

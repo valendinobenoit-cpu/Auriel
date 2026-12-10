@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.ai.AiEngineMode
 import com.example.ai.AiTelemetrySnapshot
 import com.example.ai.FreeLlmConfig
 import com.example.ai.InAppFreeLlmProvider
@@ -86,7 +87,7 @@ enum class MarkSection(val label: String) {
     CRM("CRM & Offerte"),
     OUTREACH("Outreach GDPR"),
     LOGS("Agenti & Memoria"),
-    CONNECTORS("FreeLLMAPI (49 AI)")
+    CONNECTORS("AI & Connettori")
 }
 
 @Composable
@@ -125,6 +126,8 @@ fun MarkAiScreen(
     onTestInAppProvider: (InAppFreeLlmProvider) -> Unit = {},
     onPromoteInAppProvider: (providerId: String) -> Unit = {},
     onRemoveInAppProvider: (providerId: String) -> Unit = {},
+    onSelectAiEngineMode: (AiEngineMode) -> Unit = {},
+    onTestActiveAiEngine: () -> Unit = {},
     requestedSection: MarkSection? = null,
     onConsumedRequestedSection: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -402,7 +405,9 @@ fun MarkAiScreen(
                         onToggleInAppProvider = onToggleInAppProvider,
                         onTestInAppProvider = onTestInAppProvider,
                         onPromoteInAppProvider = onPromoteInAppProvider,
-                        onRemoveInAppProvider = onRemoveInAppProvider
+                        onRemoveInAppProvider = onRemoveInAppProvider,
+                        onSelectAiEngineMode = onSelectAiEngineMode,
+                        onTestActiveAiEngine = onTestActiveAiEngine
                     )
                 }
             }

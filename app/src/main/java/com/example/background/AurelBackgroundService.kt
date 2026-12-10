@@ -86,6 +86,7 @@ class AurelBackgroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.ai.configureAppCheck(applicationContext, null)
         val db = AppDatabase.getInstance(applicationContext)
         repository = ButlerRepository(db)
         employeeRepo = EmployeeRepository(db)

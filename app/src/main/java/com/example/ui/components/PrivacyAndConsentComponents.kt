@@ -274,7 +274,7 @@ fun PrivacyPolicyDialog(
                 HorizontalDivider(color = MutedSilver.copy(alpha = 0.25f))
                 PolicySection(
                     heading = "2. Dati Trattati e Archiviazione Locale",
-                    body = "Preferenze vocali, memoria contestuale, agenda, allarmi, contatti CRM e chiavi API FreeLLMAPI inserite dall'utente sono salvati esclusivamente in locale sul dispositivo tramite database cifrato di sistema Android (Room e DataStore). Nessuna chiave personale viene condivisa con terzi non autorizzati."
+                    body = "Preferenze vocali, memoria contestuale, agenda, allarmi e contatti CRM sono salvati esclusivamente in locale sul dispositivo tramite database Android (Room e DataStore). Nessuna chiave personale viene richiesta o condivisa con terzi non autorizzati."
                 )
                 PolicySection(
                     heading = "3. Google Fonts (Zero Richieste Esterne)",
@@ -289,8 +289,8 @@ fun PrivacyPolicyDialog(
                     body = "L'app non utilizza WebView con cookie di profilazione di terze parti. I servizi esterni (Open-Meteo, RSS ANSA/BBC, BCE Frankfurter, CoinGecko, anteprime Wikipedia/Wikimedia ed eventuali collegamenti esterni YouTube o siti terzi) restano bloccati fino al consenso esplicito tramite il banner dedicato (Accetta / Rifiuta / Personalizza)."
                 )
                 PolicySection(
-                    heading = "6. Intelligenza Artificiale (Solo FreeLLMAPI)",
-                    body = "Quando l'utente invia un comando vocale o testuale, la richiesta viene elaborata esclusivamente tramite FreeLLMAPI (con i 49 provider precompilati o l'eventuale gateway locale :3001). Firebase AI Logic e App Check non sono utilizzati dall'app."
+                    heading = "6. Intelligenza Artificiale (Gemini AI Integrato)",
+                    body = "Quando l'utente invia un comando vocale o testuale, la richiesta viene elaborata direttamente dal motore Gemini integrato tramite Firebase AI Logic protetto da App Check, senza chiavi API personali né server locali."
                 )
                 PolicySection(
                     heading = "7. Diritti dell'Interessato (Artt. 15–22 GDPR)",

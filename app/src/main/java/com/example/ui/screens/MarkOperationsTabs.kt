@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.ai.AiEngineMode
 import com.example.ai.AiTelemetrySnapshot
 import com.example.ai.FreeLlmConfig
 import com.example.ai.FreeLlmProviderCatalog
@@ -221,7 +222,7 @@ fun LazyListScope.markLogsAndMemorySection(
             Text("Motore attivo: ${telemetry.lastProviderLabel}", style = MaterialTheme.typography.titleMedium, color = PureWhite)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Richieste sessione: ${telemetry.totalRequests} (FreeLLMAPI 49 AI: ${telemetry.freeLlmRequests})",
+                text = "Richieste AI sessione: ${telemetry.totalRequests}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = BrushedSilver
             )
@@ -318,20 +319,19 @@ fun LazyListScope.markConnectorsSection(
     onToggleInAppProvider: (providerId: String, enabled: Boolean) -> Unit = { _, _ -> },
     onTestInAppProvider: (InAppFreeLlmProvider) -> Unit = {},
     onPromoteInAppProvider: (providerId: String) -> Unit = {},
-    onRemoveInAppProvider: (providerId: String) -> Unit = {}
+    onRemoveInAppProvider: (providerId: String) -> Unit = {},
+    onSelectAiEngineMode: (AiEngineMode) -> Unit = {},
+    onTestActiveAiEngine: () -> Unit = {}
 ) {
     item {
-        FreeLlmConfigPanel(
+        IntegratedAiRouterPanel(
             initial = freeLlmConfig,
             testStatus = freeLlmTestStatus,
-            onSave = onSaveFreeLlm,
-            onTest = onTestFreeLlm,
-            onAutoDiscover = onAutoDiscoverFreeLlm,
-            onAddAndTestInAppProvider = onAddAndTestInAppProvider,
+            onSelectEngineMode = onSelectAiEngineMode,
+            onTestActiveEngine = onTestActiveAiEngine,
             onToggleInAppProvider = onToggleInAppProvider,
             onTestInAppProvider = onTestInAppProvider,
-            onPromoteInAppProvider = onPromoteInAppProvider,
-            onRemoveInAppProvider = onRemoveInAppProvider
+            onPromoteInAppProvider = onPromoteInAppProvider
         )
     }
     item {
@@ -343,49 +343,17 @@ fun LazyListScope.markConnectorsSection(
 }
 
 @Composable
-private fun FreeLlmConfigPanel(
+private fun IntegratedAiRouterPanel(
     initial: FreeLlmConfig,
     testStatus: String?,
-    onSave: (FreeLlmConfig) -> Unit,
-    onTest: (String, String) -> Unit,
-    onAutoDiscover: (String) -> Unit,
-    onAddAndTestInAppProvider: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit,
+    onSelectEngineMode: (AiEngineMode) -> Unit,
+    onTestActiveEngine: () -> Unit,
     onToggleInAppProvider: (providerId: String, enabled: Boolean) -> Unit,
     onTestInAppProvider: (InAppFreeLlmProvider) -> Unit,
-    onPromoteInAppProvider: (providerId: String) -> Unit,
-    onRemoveInAppProvider: (providerId: String) -> Unit
+    onPromoteInAppProvider: (providerId: String) -> Unit
 ) {
-    var selectedPreset by remember { mutableStateOf(FreeLlmProviderCatalog.presets.first()) }
+    var showProviders by remember { mutableStateOf(false) }
     var presetSearch by remember { mutableStateOf("") }
-    var inAppName by remember { mutableStateOf(selectedPreset.name) }
-    var inAppUrl by remember { mutableStateOf(selectedPreset.baseUrl) }
-    var inAppModel by remember { mutableStateOf(selectedPreset.defaultModel) }
-    var inAppKey by remember { mutableStateOf("") }
-    var showKeyPlain by remember { mutableStateOf(false) }
-
-    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    var apiKey by remember { mutableStateOf(initial.apiKey) }
-    var modelId by remember { mutableStateOf(initial.modelId) }
-    var showAdvancedConfig by remember { mutableStateOf(initial.hasExternalServerConfigured) }
-
-    LaunchedEffect(initial) {
-        if (initial.baseUrl.isNotEmpty() && (baseUrl.isEmpty() || initial.lastConnectionOk)) {
-            baseUrl = initial.baseUrl
-        }
-        if (apiKey.isEmpty() && initial.apiKey.isNotEmpty()) apiKey = initial.apiKey
-        modelId = initial.modelId
-        if (initial.hasExternalServerConfigured) showAdvancedConfig = true
-    }
-
-    val filteredPresets = remember(presetSearch) {
-        val q = presetSearch.trim()
-        if (q.isEmpty()) FreeLlmProviderCatalog.presets
-        else FreeLlmProviderCatalog.presets.filter {
-            it.name.contains(q, ignoreCase = true) ||
-                it.id.contains(q, ignoreCase = true) ||
-                it.defaultModel.contains(q, ignoreCase = true)
-        }
-    }
 
     val filteredProviders = remember(initial.inAppProviders, presetSearch) {
         val q = presetSearch.trim()
@@ -396,52 +364,77 @@ private fun FreeLlmConfigPanel(
                 it.modelId.contains(q, ignoreCase = true)
         }
     }
+    val keyedCount = initial.activeInAppProviders.count { it.apiKey.isNotBlank() }
 
     GlassPanel(highlighted = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Hub, contentDescription = null, tint = IceBlue)
+            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = EmeraldVerified)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "FreeLLMAPI Precompilato (${FreeLlmProviderCatalog.presets.size} AI)",
+                text = "Motore AI: FreeLLMAPI & Gemini",
                 style = MaterialTheme.typography.titleMedium,
                 color = PureWhite
             )
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Tutte le ${FreeLlmProviderCatalog.presets.size} AI di FreeLLMAPI sono già precompilate nell'app con rotazione automatica su errori o limiti, senza configurazione richiesta.",
+            text = "Scegli il motore AI attivo nell'app. In modalità Auto usa i provider FreeLLMAPI disponibili con fallback automatico su Gemini AI integrato (zero chiavi richieste).",
             style = MaterialTheme.typography.bodyMedium,
             color = BrushedSilver
         )
-        Spacer(Modifier.height(8.dp))
-        val activeProviders = initial.activeInAppProviders
-        val readyProviders = initial.readyInAppProviders
-        SectionBadge(
-            label = when {
-                initial.hasExternalServerConfigured && initial.lastConnectionOk ->
-                    "FreeLLMAPI Server Attivo • ${initial.modelId} (${activeProviders.size}/${FreeLlmProviderCatalog.presets.size} AI)"
-                readyProviders.isNotEmpty() ->
-                    "FreeLLMAPI Pronto (${activeProviders.size}/${FreeLlmProviderCatalog.presets.size} AI • ${readyProviders.first().name})"
-                else ->
-                    "FreeLLMAPI Precompilato (${activeProviders.size}/${FreeLlmProviderCatalog.presets.size} AI attive)"
-            },
-            accent = EmeraldVerified
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        Text(
-            text = "ROUTER ${initial.inAppProviders.size} AI PRECOMPILATE (ROTAZIONE AUTOMATICA)",
-            style = MaterialTheme.typography.labelSmall,
-            color = EmeraldVerified
-        )
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-            value = presetSearch,
-            onValueChange = { presetSearch = it },
-            label = { Text("Filtra tra le ${FreeLlmProviderCatalog.presets.size} AI (es. Groq, DeepSeek, Cohere...)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("inapp_provider_search_input")
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AiEngineMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = initial.engineMode == mode,
+                    onClick = { onSelectEngineMode(mode) },
+                    label = { Text(mode.labelIt) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = EmeraldVerified,
+                        selectedLabelColor = ObsidianBlack,
+                        containerColor = SurfaceElevated,
+                        labelColor = BrushedSilver
+                    ),
+                    modifier = Modifier.testTag("ai_mode_chip_${mode.name.lowercase()}")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionBadge(
+                label = when (initial.engineMode) {
+                    AiEngineMode.AUTO -> "Auto • Gemini Pronto + ${initial.activeInAppProviders.size} AI"
+                    AiEngineMode.GEMINI_ONLY -> "Gemini AI Integrato • Sempre Attivo"
+                    AiEngineMode.FREELMMAPI_ONLY -> "FreeLLMAPI Router (${initial.activeInAppProviders.size} AI • $keyedCount chiavi)"
+                },
+                accent = EmeraldVerified
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = onTestActiveEngine,
+            colors = ButtonDefaults.buttonColors(containerColor = IceBlue, contentColor = ObsidianBlack),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("test_active_ai_engine_button")
+        ) {
+            Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Testa Motore AI Reale")
+        }
 
         if (!testStatus.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -452,7 +445,42 @@ private fun FreeLlmConfigPanel(
             )
         }
 
-        if (filteredProviders.isNotEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { showProviders = !showProviders },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("toggle_freellmapi_router_list_button")
+        ) {
+            Icon(Icons.Outlined.Hub, contentDescription = null, tint = IceBlue, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (showProviders) {
+                    "Nascondi Router FreeLLMAPI (${initial.inAppProviders.size} AI)"
+                } else {
+                    "Mostra Router FreeLLMAPI (${initial.inAppProviders.size} AI precompilate)"
+                },
+                color = IceBlue
+            )
+        }
+
+        if (showProviders) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Tutti i ${FreeLlmProviderCatalog.presets.size} endpoint di FreeLLMAPI sono precompilati nel router in-app con rotazione automatica su errori o limiti (nessuna ricerca localhost). Per usare singoli provider esterni in modalità solo FreeLLMAPI aggiungi eventuali chiavi nei Secrets di AI Studio.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedSilver
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = presetSearch,
+                onValueChange = { presetSearch = it },
+                label = { Text("Filtra tra le ${FreeLlmProviderCatalog.presets.size} AI (es. Groq, Mistral, DeepSeek...)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("inapp_provider_search_input")
+            )
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 filteredProviders.forEachIndexed { idx, prov ->
@@ -469,241 +497,50 @@ private fun FreeLlmConfigPanel(
                                     color = PureWhite
                                 )
                                 Text(
-                                    text = "${prov.modelId} • ${if (prov.apiKey.isNotBlank() || FreeLlmProviderCatalog.allowsKeyless(prov.presetId)) "Pronta" else "Precompilata"}",
+                                    text = "${prov.modelId} • ${if (prov.apiKey.isNotBlank()) "Chiave Secrets attiva" else "Precompilato nel router"}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = EmeraldVerified
+                                    color = if (prov.apiKey.isNotBlank()) EmeraldVerified else BrushedSilver
                                 )
                             }
                             Switch(
                                 checked = prov.enabled,
                                 onCheckedChange = { onToggleInAppProvider(prov.id, it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBlack, checkedTrackColor = EmeraldVerified)
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianBlack,
+                                    checkedTrackColor = EmeraldVerified
+                                )
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (idx > 0) {
                                 OutlinedButton(onClick = { onPromoteInAppProvider(prov.id) }) {
-                                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Imposta come principale", tint = IceBlue, modifier = Modifier.size(15.dp))
+                                    Icon(
+                                        Icons.Outlined.ArrowUpward,
+                                        contentDescription = "Imposta come principale",
+                                        tint = IceBlue,
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                     Spacer(Modifier.width(4.dp))
                                     Text("#1", color = IceBlue)
                                 }
                             }
                             OutlinedButton(onClick = { onTestInAppProvider(prov) }) {
-                                Icon(Icons.Outlined.PlayArrow, contentDescription = "Testa provider", tint = EmeraldVerified, modifier = Modifier.size(15.dp))
+                                Icon(
+                                    Icons.Outlined.PlayArrow,
+                                    contentDescription = "Testa provider",
+                                    tint = EmeraldVerified,
+                                    modifier = Modifier.size(15.dp)
+                                )
                                 Spacer(Modifier.width(4.dp))
                                 Text("Testa", color = EmeraldVerified)
                             }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { onRemoveInAppProvider(prov.id) }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Rimuovi provider", tint = CoralAlert)
-                            }
                         }
                     }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = { showAdvancedConfig = !showAdvancedConfig },
-            modifier = Modifier.fillMaxWidth().testTag("toggle_advanced_freellmapi_button")
-        ) {
-            Text(
-                text = if (showAdvancedConfig) "Nascondi Opzioni Avanzate" else "Opzionale: Chiave Personale / Server :3001",
-                color = BrushedSilver
-            )
-        }
-
-        if (showAdvancedConfig) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "PERSONALIZZA UN PROVIDER IN APP (${filteredPresets.size} DISPONIBILI)",
-                style = MaterialTheme.typography.labelSmall,
-                color = IceBlue
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                filteredPresets.forEach { preset ->
-                    FilterChip(
-                        selected = selectedPreset.id == preset.id,
-                        onClick = {
-                            selectedPreset = preset
-                            inAppName = preset.name
-                            inAppUrl = preset.baseUrl
-                            inAppModel = preset.defaultModel
-                        },
-                        label = { Text(preset.name) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = IceBlue,
-                            selectedLabelColor = ObsidianBlack,
-                            containerColor = SurfaceElevated,
-                            labelColor = BrushedSilver
-                        ),
-                        modifier = Modifier.testTag("preset_chip_${preset.id}")
-                    )
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = selectedPreset.hintIt,
-                style = MaterialTheme.typography.labelSmall,
-                color = MutedSilver
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = inAppKey,
-                onValueChange = { inAppKey = it },
-                label = { Text("API Key personale ${selectedPreset.name} (opzionale)") },
-                singleLine = true,
-                visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    androidx.compose.material3.TextButton(onClick = { showKeyPlain = !showKeyPlain }) {
-                        Text(if (showKeyPlain) "Nascondi" else "Mostra", color = IceBlue)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().testTag("inapp_provider_key_input")
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = inAppModel,
-                onValueChange = { inAppModel = it },
-                label = { Text("Modello (precompilato, modificabile)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("inapp_provider_model_input")
-            )
-            if (selectedPreset.id == "custom") {
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = inAppName,
-                    onValueChange = { inAppName = it },
-                    label = { Text("Nome provider") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = inAppUrl,
-                    onValueChange = { inAppUrl = it },
-                    label = { Text("Endpoint OpenAI /v1 (https://... o http://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = {
-                    onAddAndTestInAppProvider(
-                        selectedPreset.id,
-                        inAppName,
-                        inAppUrl,
-                        inAppKey,
-                        inAppModel
-                    )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified, contentColor = ObsidianBlack),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("add_inapp_provider_button")
-            ) {
-                Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Aggiorna & Testa ${selectedPreset.name}")
-            }
-
-            Spacer(Modifier.height(14.dp))
-            Text("SERVER ESTERNO FREELMAPI (:3001)", style = MaterialTheme.typography.labelSmall, color = IceBlue)
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "PC Wi-Fi :3001" to "http://192.168.1.100:3001/v1",
-                    "Termux Telefono :3001" to "http://127.0.0.1:3001/v1",
-                    "Emulatore :3001" to "http://10.0.2.2:3001/v1"
-                ).forEach { (label, presetUrl) ->
-                    FilterChip(
-                        selected = baseUrl.trim() == presetUrl,
-                        onClick = { baseUrl = presetUrl },
-                        label = { Text(label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = IceBlue,
-                            selectedLabelColor = ObsidianBlack,
-                            containerColor = SurfaceElevated,
-                            labelColor = BrushedSilver
-                        )
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = { baseUrl = it },
-                label = { Text("URL Server FreeLLMAPI (es. http://192.168.1.X:3001/v1)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("freellmapi_url_input")
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = modelId,
-                onValueChange = { modelId = it },
-                label = { Text("Modello server (es. auto)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("Token opzionale server") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = { onAutoDiscover(apiKey) },
-                modifier = Modifier.fillMaxWidth().testTag("autodiscover_freellmapi_button")
-            ) {
-                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Rileva Auto (:3001 su Wi-Fi / Termux)", color = EmeraldVerified)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onTest(baseUrl, apiKey) },
-                    modifier = Modifier.weight(1f).testTag("test_freellmapi_button")
-                ) {
-                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = IceBlue, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Testa /v1/models", color = IceBlue)
-                }
-                Button(
-                    onClick = {
-                        onSave(
-                            initial.copy(
-                                baseUrl = baseUrl.trim(),
-                                apiKey = apiKey.trim(),
-                                modelId = modelId.trim().ifBlank { "auto" }
-                            )
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = IceBlue, contentColor = ObsidianBlack),
-                    modifier = Modifier.weight(1f).testTag("save_freellmapi_button")
-                ) {
-                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Salva AI")
                 }
             }
         }

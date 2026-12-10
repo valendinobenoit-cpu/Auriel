@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,16 +15,23 @@ data class AiTelemetrySnapshot(
     val totalRequests: Int = 0,
     val totalEstimatedTokens: Int = 0,
     val freeLlmRequests: Int = 0,
-    val lastProviderLabel: String = "FreeLLMAPI (49 AI pronte)",
+    val lastProviderLabel: String = "Auto • Gemini AI Integrato",
     val lastFallbackNotice: String? = null
 )
 
 class UnifiedAiEngine(
-    private val freeLlmClient: FreeLlmApiClient = FreeLlmApiClient()
+    private val freeLlmClient: FreeLlmApiClient = FreeLlmApiClient(),
+    private val firebaseAiClient: FirebaseAiClient = FirebaseAiClient(),
+    private val firebaseGeneratorOverride: (
+        suspend (
+            systemPrompt: String,
+            userPrompt: String,
+            historyPairs: List<Pair<String, String>>,
+            maxOutputTokens: Int
+        ) -> Result<FirebaseAiJsonResult>
+    )? = null
 ) {
     private var onAutoConfigured: ((FreeLlmConfig) -> Unit)? = null
-    @Volatile
-    private var triedSilentAutoDiscovery = false
 
     fun setOnAutoConfigured(callback: (FreeLlmConfig) -> Unit) {
         onAutoConfigured = callback
@@ -32,15 +40,19 @@ class UnifiedAiEngine(
     private val providerCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
     private fun resolveProviderLabel(cfg: FreeLlmConfig): String {
-        val ready = cfg.readyInAppProviders
-        return when {
-            cfg.hasExternalServerConfigured -> "FreeLLMAPI (${cfg.modelId})"
-            ready.any { it.apiKey.isNotBlank() } -> {
-                val primary = ready.first { it.apiKey.isNotBlank() }
-                "FreeLLMAPI (${primary.name} • 49 AI)"
+        val readyKeyed = cfg.activeInAppProviders.filter { it.apiKey.isNotBlank() }
+        return when (cfg.engineMode) {
+            AiEngineMode.GEMINI_ONLY -> "Gemini AI Integrato"
+            AiEngineMode.FREELMMAPI_ONLY -> when {
+                cfg.hasExternalServerConfigured -> "FreeLLMAPI (${cfg.modelId})"
+                readyKeyed.isNotEmpty() -> "FreeLLMAPI (${readyKeyed.first().name})"
+                else -> "FreeLLMAPI (49 AI)"
             }
-            ready.isNotEmpty() -> "FreeLLMAPI (${ready.first().name} • 49 AI)"
-            else -> "FreeLLMAPI (49 AI pronte)"
+            AiEngineMode.AUTO -> when {
+                cfg.hasExternalServerConfigured -> "Auto • FreeLLMAPI (${cfg.modelId})"
+                readyKeyed.isNotEmpty() -> "Auto • ${readyKeyed.first().name} + Gemini"
+                else -> "Auto • Gemini AI Integrato"
+            }
         }
     }
 
@@ -70,8 +82,25 @@ class UnifiedAiEngine(
     }
 
     suspend fun discoverFreeLlmServer(apiKey: String = ""): Result<Pair<String, List<String>>> {
-        triedSilentAutoDiscovery = true
         return freeLlmClient.discoverLocalServer(apiKey = apiKey)
+    }
+
+    suspend fun runLiveDiagnosticCheck(): Result<String> {
+        val start = System.currentTimeMillis()
+        val res = generateStructuredJson(
+            systemPrompt = "Sei AUREL. Rispondi in italiano in modo breve e chiaro.",
+            userPrompt = "Conferma operatività del motore AI in una breve frase.",
+            maxOutputTokens = 1024,
+            jsonExampleHint = """{"status":"OK","message":"Motore AI operativo."}"""
+        )
+        val elapsedMs = System.currentTimeMillis() - start
+        return res.map { json ->
+            val obj = runCatching { JSONObject(json) }.getOrNull()
+            val msg = obj?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: obj?.optString("spokenReply")?.takeIf { it.isNotBlank() }
+                ?: json.take(120)
+            "${_telemetry.value.lastProviderLabel} (${elapsedMs}ms): $msg"
+        }
     }
 
     suspend fun generateStructuredJson(
@@ -81,32 +110,7 @@ class UnifiedAiEngine(
         maxOutputTokens: Int = 4096,
         jsonExampleHint: String = ""
     ): Result<String> {
-        var currentCfg = _config.value
-
-        val hasDirectKeyOrServer = currentCfg.hasExternalServerConfigured ||
-            currentCfg.activeInAppProviders.any {
-                it.apiKey.isNotBlank() || (it.baseUrl.startsWith("http://") && !it.id.startsWith("builtin_custom"))
-            }
-
-        // 0. If neither an external server nor a keyed provider is set, silently probe local/Wi-Fi :3001 once.
-        if (!hasDirectKeyOrServer && !triedSilentAutoDiscovery) {
-            triedSilentAutoDiscovery = true
-            val discovered = freeLlmClient.discoverLocalServer(apiKey = currentCfg.apiKey)
-            if (discovered.isSuccess) {
-                val (discoveredUrl, models) = discovered.getOrThrow()
-                val autoCfg = currentCfg.copy(
-                    baseUrl = discoveredUrl,
-                    modelId = currentCfg.modelId.takeIf { it.isNotBlank() && it != "auto" }
-                        ?: models.firstOrNull()
-                        ?: "auto",
-                    lastDiscoveredModels = models,
-                    lastConnectionOk = true
-                )
-                updateConfig(autoCfg)
-                onAutoConfigured?.invoke(autoCfg)
-                currentCfg = autoCfg
-            }
-        }
+        val currentCfg = _config.value
 
         val enrichedSystem = buildString {
             append(systemPrompt)
@@ -116,10 +120,14 @@ class UnifiedAiEngine(
             }
         }
 
-        var lastFailureReason: String? = null
-        var hadNonJsonFailure = false
+        // In GEMINI_ONLY mode, execute directly through integrated Firebase AI Logic.
+        if (currentCfg.engineMode == AiEngineMode.GEMINI_ONLY) {
+            return executeFirebaseAi(enrichedSystem, userPrompt, historyPairs, maxOutputTokens)
+        }
 
-        // 1. Try explicit/auto-discovered FreeLLMAPI server (:3001 or custom gateway URL) if configured.
+        var lastFreeLlmFailure: String? = null
+
+        // 1. Try explicit external FreeLLMAPI gateway URL if configured.
         if (currentCfg.hasExternalServerConfigured) {
             val freeRes = freeLlmClient.chatCompletion(
                 config = currentCfg,
@@ -145,36 +153,17 @@ class UnifiedAiEngine(
             if (resolved.result != null) {
                 return Result.success(resolved.result)
             }
-            hadNonJsonFailure = hadNonJsonFailure || resolved.nonJson
-            lastFailureReason = resolved.errorReason ?: lastFailureReason
+            lastFreeLlmFailure = resolved.errorReason ?: lastFreeLlmFailure
+            Log.w(TAG, "External FreeLLMAPI gateway failed (${resolved.errorReason})")
         }
 
-        // 2. Route across pre-compiled FreeLLMAPI in-app providers (keyed/local first, then keyless open endpoints).
+        // 2. Try in-app FreeLLMAPI router across keyed/ready providers (never scanning localhost).
         val now = System.currentTimeMillis()
-        val runnableProviders = currentCfg.activeInAppProviders
-            .filter { p ->
-                val isLocalHttp = p.baseUrl.startsWith("http://") &&
-                    !(p.id == "builtin_custom" && !triedSilentAutoDiscovery)
-                p.apiKey.isNotBlank() ||
-                    isLocalHttp ||
-                    FreeLlmProviderCatalog.allowsKeyless(p.presetId)
-            }
-            .sortedWith(
-                compareBy<InAppFreeLlmProvider>(
-                    { if ((providerCooldownUntilMs[it.id] ?: 0L) > now) 1 else 0 },
-                    { if (it.apiKey.isNotBlank() || it.baseUrl.startsWith("http://")) 0 else 1 }
-                )
-            )
+        val candidateProviders = currentCfg.activeInAppProviders
+            .filter { p -> p.apiKey.isNotBlank() || FreeLlmProviderCatalog.allowsKeyless(p.presetId) }
+            .sortedBy { if ((providerCooldownUntilMs[it.id] ?: 0L) > now) 1 else 0 }
 
-        for (provider in runnableProviders) {
-            // Skip builtin_custom localhost if no local server was discovered on :3001 unless explicitly non-default URL
-            if (provider.id == "builtin_custom" &&
-                provider.baseUrl == "http://127.0.0.1:3001/v1" &&
-                !currentCfg.hasExternalServerConfigured
-            ) {
-                continue
-            }
-
+        for (provider in candidateProviders) {
             val attempt = freeLlmClient.chatCompletionForProvider(
                 provider = provider,
                 systemPrompt = enrichedSystem,
@@ -201,22 +190,72 @@ class UnifiedAiEngine(
                 return Result.success(resolved.result)
             }
             val reason = resolved.errorReason.orEmpty()
-            val cooldownMs = if ("401" in reason || "403" in reason) 300_000L else 60_000L
+            val cooldownMs = if ("401" in reason || "403" in reason || "402" in reason) 300_000L else 60_000L
             providerCooldownUntilMs[provider.id] = System.currentTimeMillis() + cooldownMs
-            hadNonJsonFailure = hadNonJsonFailure || resolved.nonJson
-            lastFailureReason = resolved.errorReason ?: lastFailureReason
+            lastFreeLlmFailure = resolved.errorReason ?: lastFreeLlmFailure
             Log.w(TAG, "FreeLLMAPI provider ${provider.name} failed ($reason); rotating")
         }
 
-        val errMsg = when {
-            hadNonJsonFailure && lastFailureReason == null ->
-                "Il modello FreeLLMAPI non ha restituito un JSON valido. Riprova tra un istante."
-            lastFailureReason != null ->
-                "Nessun provider FreeLLMAPI ha completato la richiesta ($lastFailureReason). Verifica la connessione o aggiungi una chiave gratuita nei Secrets/FreeLLMAPI."
-            else ->
-                "Nessun endpoint FreeLLMAPI raggiungibile al momento. Verifica Internet oppure avvia un server FreeLLMAPI su :3001."
+        if (currentCfg.engineMode == AiEngineMode.FREELMMAPI_ONLY) {
+            val detail = if (lastFreeLlmFailure != null) {
+                "FreeLLMAPI non ha completato la richiesta ($lastFreeLlmFailure). Configura una chiave gratuita nei Secrets di AI Studio oppure seleziona Auto / Gemini AI."
+            } else {
+                "Nessun provider FreeLLMAPI dispone di una chiave API nei Secrets di AI Studio. Seleziona Auto o Gemini AI per usare subito l'AI integrata senza chiavi."
+            }
+            return Result.failure(IllegalStateException(detail))
         }
-        return Result.failure(IllegalStateException(errMsg))
+
+        // 3. In AUTO mode, seamlessly execute with integrated Firebase AI Logic (zero API keys needed).
+        return executeFirebaseAi(enrichedSystem, userPrompt, historyPairs, maxOutputTokens)
+    }
+
+    private suspend fun executeFirebaseAi(
+        enrichedSystem: String,
+        userPrompt: String,
+        historyPairs: List<Pair<String, String>>,
+        maxOutputTokens: Int
+    ): Result<String> {
+        val geminiResult = try {
+            if (firebaseGeneratorOverride != null) {
+                firebaseGeneratorOverride.invoke(enrichedSystem, userPrompt, historyPairs, maxOutputTokens)
+            } else {
+                firebaseAiClient.generateStructuredJson(
+                    systemPrompt = enrichedSystem,
+                    userPrompt = userPrompt,
+                    historyPairs = historyPairs,
+                    maxOutputTokens = maxOutputTokens
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+        if (geminiResult.isSuccess) {
+            val res = geminiResult.getOrThrow()
+            val cleanJson = FreeLlmApiClient.extractJsonObject(
+                FreeLlmApiClient.stripMarkdownCodeFence(res.jsonText)
+            )
+            val valid = runCatching { JSONObject(cleanJson) }.isSuccess
+            if (valid) {
+                _telemetry.update {
+                    it.copy(
+                        totalRequests = it.totalRequests + 1,
+                        totalEstimatedTokens = it.totalEstimatedTokens + res.estimatedTokens,
+                        lastProviderLabel = "Gemini AI (${res.modelUsed})",
+                        lastFallbackNotice = null
+                    )
+                }
+                return Result.success(cleanJson)
+            }
+            return Result.failure(IllegalStateException("La risposta AI non contiene un JSON valido."))
+        }
+
+        val err = geminiResult.exceptionOrNull()
+        val message = err?.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "Servizio AI temporaneamente non disponibile. Verifica la connessione Internet e riprova."
+        return Result.failure(IllegalStateException(message, err))
     }
 
     private data class FreeLlmAttemptResolution(
