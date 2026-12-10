@@ -360,19 +360,20 @@ class ButlerViewModel(
         enable: Boolean,
         enableWakeWord: Boolean
     ) {
+        val effectiveWake = enable && enableWakeWord
         viewModelScope.launch {
             prefsStore.saveBackgroundControlConfig(
                 alwaysOnEnabled = enable,
-                wakeWordEnabled = enableWakeWord
+                wakeWordEnabled = effectiveWake
             )
             val prof = (profileState.value as? StreamState.Success)?.data
-            if (prof != null && enable && enableWakeWord && !prof.wakeWordEnabled) {
+            if (prof != null && prof.wakeWordEnabled != effectiveWake) {
                 repository.updateProfile(
                     userId = currentUserId,
                     userHonorific = prof.userHonorific,
                     voiceGender = VoiceGender.fromRaw(prof.voiceGender),
                     continuousListening = prof.continuousListening,
-                    wakeWordEnabled = true,
+                    wakeWordEnabled = effectiveWake,
                     wakeWord = prof.wakeWord.ifBlank { "Aurel" },
                     cityName = prof.cityName,
                     latitude = prof.latitude,
@@ -385,15 +386,13 @@ class ButlerViewModel(
             }
         }
         if (enable) {
-            if (enableWakeWord) {
-                // Hand microphone cleanly to the background service to avoid dual-recognizer conflicts
-                voiceEngine.stopWakeWordListening()
-            }
-            AurelBackgroundService.startAlwaysOn(context, enableWakeWord)
-            _statusBanner.value = if (enableWakeWord) {
-                "AUREL sempre attivo ad app chiusa • Dica \"Aurel\" per attivarlo subito."
+            // Hand microphone cleanly to the background service without dual-recognizer conflicts
+            voiceEngine.stopWakeWordListening()
+            AurelBackgroundService.startAlwaysOn(context, effectiveWake)
+            _statusBanner.value = if (effectiveWake) {
+                "AUREL sempre attivo • Dica \"Aurel\" o \"Jarvis\" (microfono gestito senza blocchi)."
             } else {
-                "AUREL sempre attivo in background nella barra notifiche."
+                "AUREL attivo in background nella barra notifiche (microfono libero)."
             }
         } else {
             AurelBackgroundService.stopAlwaysOn(context)
@@ -568,7 +567,7 @@ class ButlerViewModel(
                     }
                 }
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Errore nella comunicazione con Gemini AI."
+                val msg = err.localizedMessage ?: "Errore nella comunicazione con FreeLLMAPI."
                 _statusBanner.value = msg
             }
         }

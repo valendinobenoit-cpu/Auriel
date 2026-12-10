@@ -12,7 +12,6 @@ import com.example.model.MarkDealOffer
 import com.example.model.MarkOutreachCampaign
 import com.example.model.MarkReportSummary
 import com.example.model.MarkStrategyInsight
-import com.google.firebase.ai.type.Schema
 import org.json.JSONObject
 
 data class MarkAnalystOutput(
@@ -42,51 +41,11 @@ data class MarkFollowUpRecommendation(
 
 /**
  * Orchestrates MARK AI's 7 specialized commercial agents via UnifiedAiEngine
- * (tashfeenahmed/freellmapi with Firebase AI Logic fallback).
+ * (pre-compiled FreeLLMAPI multi-provider engine).
  */
 class MarkMultiAgentEngine(
     private val unifiedAi: UnifiedAiEngine
 ) {
-    private val analystSchema = Schema.obj(
-        properties = mapOf(
-            "industry" to Schema.string(description = "Settore industriale principale dell'azienda"),
-            "category" to Schema.enumeration(
-                values = listOf("BRAND", "SPONSOR", "AGENCY", "CREATOR_PARTNER", "ENTERPRISE"),
-                description = "Classificazione commerciale"
-            ),
-            "opportunityScore" to Schema.integer(description = "Punteggio opportunità da 1 a 100"),
-            "compatibilityScore" to Schema.integer(description = "Punteggio compatibilità brand-creator/partner da 1 a 100"),
-            "estimatedValueEur" to Schema.integer(description = "Valore commerciale stimato indicativo in EUR (numero intero)"),
-            "executiveSummary" to Schema.string(description = "Analisi sintetica basata esclusivamente sulle informazioni pubbliche raccolte"),
-            "pricingBenchmarks" to Schema.string(description = "Confronto fasce di mercato e posizionamento")
-        )
-    )
-
-    private val salesSchema = Schema.obj(
-        properties = mapOf(
-            "dealTitle" to Schema.string(description = "Titolo dell'offerta commerciale / pacchetto sponsor"),
-            "sponsorTier" to Schema.string(description = "Livello pacchetto es. Main Sponsor, Partner Strategico, Pilot B2B"),
-            "proposalSummary" to Schema.string(description = "Sintesi della proposta commerciale e preventivo"),
-            "pricingStrategy" to Schema.string(description = "Strategia di pricing, modalità di collaborazione e deliverable"),
-            "emailSubject" to Schema.string(description = "Oggetto email professionale e persuasivo"),
-            "emailDraft" to Schema.string(description = "Bozza email B2B personalizzata e conforme GDPR, pronta per revisione umana")
-        )
-    )
-
-    private val followUpSchema = Schema.obj(
-        properties = mapOf(
-            "followUpSubject" to Schema.string(description = "Oggetto email di follow-up cortese"),
-            "followUpDraft" to Schema.string(description = "Bozza di follow-up non invasiva"),
-            "rationale" to Schema.string(description = "Motivazione strategica del follow-up")
-        )
-    )
-
-    private val reportInsightSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Titolo dell'insight commerciale"),
-            "recommendation" to Schema.string(description = "Raccomandazione operativa basata solo sui numeri CRM reali forniti")
-        )
-    )
 
     /**
      * ANALYST AGENT: Evaluates commercial potential, compatibility, pricing range, and assigns 1..100 score.
@@ -120,7 +79,6 @@ class MarkMultiAgentEngine(
         val res = unifiedAi.generateStructuredJson(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            firebaseSchema = analystSchema,
             maxOutputTokens = 2048,
             jsonExampleHint = """{"industry":"Tech","category":"SPONSOR","opportunityScore":78,"compatibilityScore":80,"estimatedValueEur":4500,"executiveSummary":"...","pricingBenchmarks":"..."}"""
         )
@@ -217,7 +175,6 @@ class MarkMultiAgentEngine(
         val res = unifiedAi.generateStructuredJson(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            firebaseSchema = salesSchema,
             maxOutputTokens = 3072,
             jsonExampleHint = """{"dealTitle":"...","sponsorTier":"Partner Strategico","proposalSummary":"...","pricingStrategy":"...","emailSubject":"...","emailDraft":"..."}"""
         )
@@ -281,7 +238,6 @@ class MarkMultiAgentEngine(
         val res = unifiedAi.generateStructuredJson(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            firebaseSchema = followUpSchema,
             maxOutputTokens = 1500,
             jsonExampleHint = """{"followUpSubject":"Re: ...","followUpDraft":"...","rationale":"..."}"""
         )
@@ -323,7 +279,6 @@ class MarkMultiAgentEngine(
         val res = unifiedAi.generateStructuredJson(
             systemPrompt = systemPrompt,
             userPrompt = "METRICHE CRM REALI:\n$metricBasis\nPunteggio medio opportunità: ${summary.averageOpportunityScore}/100",
-            firebaseSchema = reportInsightSchema,
             maxOutputTokens = 1024,
             jsonExampleHint = """{"title":"...","recommendation":"..."}"""
         )

@@ -18,7 +18,6 @@ import com.example.model.VideoProject
 import com.example.model.VideoTargetFormat
 import com.example.model.WorkDocument
 import com.example.model.WorkDocumentType
-import com.google.firebase.ai.type.Schema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,41 +31,6 @@ import java.util.UUID
 private const val TAG = "DocumentAndMediaEngine"
 
 object DocumentAndMediaEngine {
-
-    private val documentSchema = Schema.obj(
-        properties = mapOf(
-            "docType" to Schema.enumeration(
-                values = listOf("INVOICE", "RECEIPT", "QUOTE", "CONTRACT", "REPORT", "EMAIL_DRAFT"),
-                description = "Classificazione esatta del documento reale"
-            ),
-            "amountEur" to Schema.double(
-                description = "Importo economico principale in EUR se presente nel testo, altrimenti null",
-                nullable = true
-            ),
-            "dueHint" to Schema.string(
-                description = "Scadenza o data rilevante trovata nel documento (es. 'Scadenza 30/05/2026'), altrimenti 'Nessuna scadenza esplicita'"
-            ),
-            "summary" to Schema.string(
-                description = "Sintesi esecutiva chiara e accurata in italiano basata solo sul contenuto reale"
-            ),
-            "needsApproval" to Schema.boolean(
-                description = "true se è un contratto, fattura da pagare o accordo vincolante che richiede ok umano"
-            )
-        ),
-        optionalProperties = listOf("amountEur")
-    )
-
-    private val videoAiSchema = Schema.obj(
-        properties = mapOf(
-            "hookSuggestion" to Schema.string(description = "Hook iniziale ad alta ritenzione per i primi 3 secondi"),
-            "highlightsSummary" to Schema.string(description = "Segmenti migliori con timestamp reali entro la durata del video"),
-            "recommendedStartMs" to Schema.integer(description = "Millisecondo iniziale consigliato per il taglio principale"),
-            "recommendedEndMs" to Schema.integer(description = "Millisecondo finale consigliato per il taglio principale"),
-            "captionsSrt" to Schema.string(description = "Sottotitoli temporizzati in formato SRT pronti per il formato scelto"),
-            "coverTitle" to Schema.string(description = "Titolo breve ad alto impatto per copertina"),
-            "audioNotes" to Schema.string(description = "Indicazioni pratiche per musica, ritmo e pulizia audio")
-        )
-    )
 
     suspend fun readAndAnalyzeDocument(
         context: Context,
@@ -98,7 +62,6 @@ object DocumentAndMediaEngine {
             val aiRes = unifiedAi.generateStructuredJson(
                 systemPrompt = "Sei il responsabile documentale e amministrativo di AURIEL. Classifica con precisione e non inventare importi o date assenti dal testo.",
                 userPrompt = aiPrompt,
-                firebaseSchema = documentSchema,
                 maxOutputTokens = 2048,
                 jsonExampleHint = """{"docType":"INVOICE|RECEIPT|QUOTE|CONTRACT|REPORT|EMAIL_DRAFT","amountEur":null,"dueHint":"...","summary":"...","needsApproval":true}"""
             )
@@ -219,7 +182,6 @@ object DocumentAndMediaEngine {
         val aiRes = unifiedAi.generateStructuredJson(
             systemPrompt = "Sei il Video Editor & Content Strategist di AURIEL. Proponi tagli precisi dentro i millisecondi reali del video e sottotitoli SRT puliti.",
             userPrompt = prompt,
-            firebaseSchema = videoAiSchema,
             maxOutputTokens = 3072,
             jsonExampleHint = """{"hookSuggestion":"...","highlightsSummary":"...","recommendedStartMs":0,"recommendedEndMs":15000,"captionsSrt":"1\n00:00:00,000 --> 00:00:03,000\n...","coverTitle":"...","audioNotes":"..."}"""
         )

@@ -23,7 +23,6 @@ import com.example.model.VisualCardType
 import com.example.model.VoiceToneStyle
 import com.example.model.WeatherSnapshot
 import com.example.model.WorkDocument
-import com.google.firebase.ai.type.Schema
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.time.Instant
@@ -38,135 +37,6 @@ private const val TAG = "ButlerAiRepo"
 class ButlerAiRepository(
     val unifiedAi: UnifiedAiEngine = UnifiedAiEngine()
 ) {
-    private val replySchema = Schema.obj(
-        properties = mapOf(
-            "spokenReply" to Schema.string(
-                description = "Risposta spontanea, serena, rilassante, umana ed empatica di AUREL in italiano parlato naturale (niente elenchi meccanici o formule robotiche)."
-            ),
-            "detectedEmotion" to Schema.enumeration(
-                values = listOf("NEUTRAL", "WORRIED", "SATISFIED", "ANGRY", "HURRIED", "JOKING", "PROFESSIONAL", "SEEKING_ADVICE"),
-                description = "Stato emotivo e registro comunicativo percepito dall'utente."
-            ),
-            "voiceToneStyle" to Schema.enumeration(
-                values = listOf("WARM_CALM", "CRISP_EXECUTIVE", "EMPATHETIC", "WITTY", "URGENT"),
-                description = "Tono vocale da applicare alla sintesi TTS (prediligi WARM_CALM per un effetto super rilassante)."
-            ),
-            "visualCardType" to Schema.enumeration(
-                values = listOf("NONE", "WEATHER", "NEWS", "FINANCE", "AGENDA", "TOPIC_PHOTO", "BRIEFING"),
-                description = "Tipo di scheda visiva da mostrare in sincronia mentre l'assistente parla."
-            ),
-            "visualTopic" to Schema.string(
-                description = "Titolo breve per la scheda visiva.",
-                nullable = true
-            ),
-            "wikipediaQuery" to Schema.string(
-                description = "Voce esatta su Wikipedia per recuperare una fotografia autentica quando visualCardType è TOPIC_PHOTO.",
-                nullable = true
-            ),
-            "actionType" to Schema.enumeration(
-                values = listOf(
-                    "NONE",
-                    "ADD_REMINDER",
-                    "ADD_APPOINTMENT",
-                    "ADD_TASK",
-                    "SAVE_MEMORY",
-                    "GENERATE_BRIEFING",
-                    "OPEN_APP",
-                    "CALL_CONTACT",
-                    "SEND_SMS",
-                    "SEND_WHATSAPP",
-                    "SEND_EMAIL",
-                    "SET_SYSTEM_TIMER",
-                    "SET_SYSTEM_ALARM",
-                    "TORCH_ON",
-                    "TORCH_OFF",
-                    "VOLUME_UP",
-                    "VOLUME_DOWN",
-                    "VOLUME_MUTE",
-                    "VOLUME_MAX",
-                    "DND_ON",
-                    "DND_OFF",
-                    "BRIGHTNESS_SET",
-                    "OPEN_SETTINGS_PANEL",
-                    "NAVIGATE_TO",
-                    "WEB_SEARCH",
-                    "PLAY_MEDIA",
-                    "GLOBAL_NAV",
-                    "SCROLL_SCREEN",
-                    "TAP_SCREEN_ELEMENT",
-                    "TYPE_ON_SCREEN",
-                    "READ_SCREEN",
-                    "READ_INBOX",
-                    "REPLY_INBOX",
-                    "ORGANIZE_FOLDER",
-                    "CREATE_PRESENTATION",
-                    "CREATE_DOCUMENT",
-                    "RUN_AUTOPILOT",
-                    "START_AUTONOMOUS_GOAL",
-                    "PROACTIVE_CHECK",
-                    "CREATE_SOCIAL_DRAFT"
-                ),
-                description = "Azione concreta, controllo telefono, posta/messaggi, riordino file, creazione PowerPoint/testi o delega autonoma."
-            ),
-            "actionTitle" to Schema.string(
-                description = "Titolo azione, contatto, destinatario, tema presentazione/documento o app.",
-                nullable = true
-            ),
-            "actionNotes" to Schema.string(
-                description = "Testo del messaggio/email da inviare oppure dettagli per documento/presentazione.",
-                nullable = true
-            ),
-            "actionCategory" to Schema.enumeration(
-                values = listOf("PREFERENCE", "ROUTINE", "FACT", "INTEREST", "CONTACT", "PROJECT", "DECISION", "PROCEDURE", "CLIENT_HISTORY", "EMAIL", "MESSAGE"),
-                description = "Categoria memoria o canale (EMAIL/MESSAGE) se reply.",
-                nullable = true
-            ),
-            "delayMinutes" to Schema.integer(
-                description = "Minuti da ora per promemoria/timer/appuntamento.",
-                nullable = true
-            ),
-            "autonomousGoal" to Schema.string(
-                description = "Obiettivo completo se actionType è START_AUTONOMOUS_GOAL (es. 'Organizza viaggio a Londra', 'Pianifica lavoro settimanale').",
-                nullable = true
-            )
-        ),
-        optionalProperties = listOf(
-            "visualTopic",
-            "wikipediaQuery",
-            "actionTitle",
-            "actionNotes",
-            "actionCategory",
-            "delayMinutes",
-            "autonomousGoal"
-        )
-    )
-
-    private val briefingSectionSchema = Schema.obj(
-        properties = mapOf(
-            "number" to Schema.integer(description = "Numero progressivo della sezione da 1 a 12"),
-            "title" to Schema.string(description = "Titolo della sezione"),
-            "content" to Schema.string(description = "Contenuto chiaro e conciso della sezione basato solo sui dati reali forniti"),
-            "epistemicType" to Schema.enumeration(
-                values = listOf("VERIFIED_FACT", "UNCONFIRMED", "FORECAST", "OPINION_ADVICE"),
-                description = "Distinzione netta tra fatto verificato, informazione non confermata, previsione o opinione/suggerimento"
-            ),
-            "sourceName" to Schema.string(description = "Nome fonte verificabile", nullable = true),
-            "sourceUrl" to Schema.string(description = "URL reale della fonte se presente nei dati forniti", nullable = true)
-        ),
-        optionalProperties = listOf("sourceName", "sourceUrl")
-    )
-
-    private val briefingSchema = Schema.obj(
-        properties = mapOf(
-            "greeting" to Schema.string(description = "Saluto sereno, caldo e naturale per il briefing"),
-            "spokenScript" to Schema.string(description = "Testo distensivo e scorrevole di 5-7 frasi naturali da pronunciare ad alta voce senza tono robotico"),
-            "sections" to Schema.array(
-                items = briefingSectionSchema,
-                description = "Esattamente le 12 sezioni richieste del briefing mattutino"
-            )
-        )
-    )
-
     private val butlerSystemPrompt = """
         Sei AUREL (chiamato anche AURIEL o Aureliano), il maggiordomo personale di fiducia e collaboratore "tuttologo" di livello esecutivo.
         La tua missione è togliere ogni peso operativo dalle spalle dell'utente trasmettendo calma, presenza rassicurante e padronanza totale, restando sempre trasparente sul fatto di essere un'AI (non inventare esperienze umane né azioni mai svolte).
@@ -239,10 +109,9 @@ class ButlerAiRepository(
             val jsonRes = unifiedAi.generateStructuredJson(
                 systemPrompt = butlerSystemPrompt,
                 userPrompt = fullUserPrompt,
-                firebaseSchema = replySchema,
                 historyPairs = historyPairs,
                 maxOutputTokens = 4096,
-                jsonExampleHint = """{"spokenReply":"...","detectedEmotion":"NEUTRAL","voiceToneStyle":"WARM_CALM","visualCardType":"NONE","visualTopic":null,"wikipediaQuery":null,"actionType":"NONE","actionTitle":null,"actionNotes":null,"actionCategory":null,"delayMinutes":null,"autonomousGoal":null}"""
+                jsonExampleHint = """{"spokenReply":"...","detectedEmotion":"NEUTRAL|WORRIED|SATISFIED|ANGRY|HURRIED|JOKING|PROFESSIONAL|SEEKING_ADVICE","voiceToneStyle":"WARM_CALM|CRISP_EXECUTIVE|EMPATHETIC|WITTY|URGENT","visualCardType":"NONE|WEATHER|NEWS|FINANCE|AGENDA|TOPIC_PHOTO|BRIEFING","visualTopic":null,"wikipediaQuery":null,"actionType":"NONE","actionTitle":null,"actionNotes":null,"actionCategory":null,"delayMinutes":null,"autonomousGoal":null}"""
             )
 
             val jsonString = jsonRes.getOrElse { return Result.failure(it) }
@@ -335,7 +204,6 @@ class ButlerAiRepository(
             val jsonRes = unifiedAi.generateStructuredJson(
                 systemPrompt = butlerSystemPrompt,
                 userPrompt = prompt,
-                firebaseSchema = briefingSchema,
                 maxOutputTokens = 8192,
                 jsonExampleHint = """{"greeting":"...","spokenScript":"...","sections":[{"number":1,"title":"...","content":"...","epistemicType":"VERIFIED_FACT","sourceName":null,"sourceUrl":null}]}"""
             )

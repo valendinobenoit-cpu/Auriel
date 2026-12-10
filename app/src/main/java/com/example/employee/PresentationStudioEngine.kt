@@ -12,7 +12,6 @@ import android.text.TextPaint
 import androidx.core.content.FileProvider
 import com.example.ai.UnifiedAiEngine
 import com.example.model.GeneratedStudioArtifact
-import com.google.firebase.ai.type.Schema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,31 +31,6 @@ object PresentationStudioEngine {
         val title: String,
         val bullets: List<String>,
         val speakerNote: String
-    )
-
-    private val slideSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Titolo principale della presentazione"),
-            "subtitle" to Schema.string(description = "Sottotitolo sintetico"),
-            "slides" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "heading" to Schema.string(description = "Titolo della slide"),
-                        "bullets" to Schema.array(items = Schema.string(), description = "3-4 punti chiave sintetici"),
-                        "speakerNote" to Schema.string(description = "Nota vocale breve da esporre a voce")
-                    )
-                ),
-                description = "Da 4 a 6 slide ben strutturate in italiano"
-            )
-        )
-    )
-
-    private val textDocSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Titolo del documento o testo"),
-            "body" to Schema.string(description = "Testo completo pronto all'uso in italiano naturale e curato"),
-            "summary" to Schema.string(description = "Breve riepilogo di 1 frase")
-        )
     )
 
     suspend fun createPresentation(
@@ -79,7 +53,6 @@ object PresentationStudioEngine {
             val aiRes = unifiedAi.generateStructuredJson(
                 systemPrompt = "Sei il designer di presentazioni executive di AUREL. Scrivi slide incisive, chiare e pronte da presentare.",
                 userPrompt = prompt,
-                firebaseSchema = slideSchema,
                 maxOutputTokens = 3072,
                 jsonExampleHint = """{"title":"...","subtitle":"...","slides":[{"heading":"...","bullets":["...","..."],"speakerNote":"..."}]}"""
             ).getOrElse { return@withContext Result.failure(it) }
@@ -153,7 +126,6 @@ object PresentationStudioEngine {
             val aiRes = unifiedAi.generateStructuredJson(
                 systemPrompt = "Sei il collaboratore editoriale di AUREL. Scrivi testi fluidi, professionali e pronti da copiare o inviare.",
                 userPrompt = prompt,
-                firebaseSchema = textDocSchema,
                 maxOutputTokens = 3072,
                 jsonExampleHint = """{"title":"...","body":"...","summary":"..."}"""
             ).getOrElse { return@withContext Result.failure(it) }

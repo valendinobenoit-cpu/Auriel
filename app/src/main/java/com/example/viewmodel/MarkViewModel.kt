@@ -676,7 +676,10 @@ class MarkViewModel(
                 FreeLlmProviderCatalog.findById(presetId)?.name ?: "Provider FreeLLMAPI"
             }
             val cleanKey = apiKey.trim()
-            if (normalizedUrl.startsWith("https://") && cleanKey.isBlank()) {
+            if (normalizedUrl.startsWith("https://") &&
+                cleanKey.isBlank() &&
+                !FreeLlmProviderCatalog.allowsKeyless(presetId)
+            ) {
                 _freeLlmTestStatus.value = "Errore: incolla la tua API Key per $cleanName."
                 return@launch
             }

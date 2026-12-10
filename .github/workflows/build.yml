@@ -26,10 +26,10 @@ jobs:
               keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
-      - name: Verifica configurazione Secrets e Firebase
+      - name: Verifica configurazione Secrets e FreeLLMAPI
         run: |
           if [ ! -f .env.example ]; then
-            echo "FIREBASE_APPCHECK_DEBUG_TOKEN=" > .env.example
+            touch .env.example
           fi
       - name: Accetta licenze Android SDK
         run: |

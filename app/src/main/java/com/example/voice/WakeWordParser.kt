@@ -8,13 +8,25 @@ data class WakeMatchResult(
 )
 
 /**
- * Parses single-word wake phrases ("Aurel") as well as one-shot inline commands
- * ("Aurel accendi la torcia", "Ehi Auriel che ore sono") while tolerating common
- * Italian SpeechRecognizer phonetic variants ("aurel", "auriel", "aurelio", "oriel", "orel").
+ * Parses single-word wake phrases ("Aurel", "Jarvis") as well as one-shot inline commands
+ * ("Aurel accendi la torcia", "Ehi Jarvis che ore sono") while tolerating common
+ * Italian SpeechRecognizer phonetic variants ("aurel", "auriel", "ariel", "jarvis", etc.).
  */
 object WakeWordParser {
 
-    private val DEFAULT_VARIANTS = listOf("aurel", "auriel", "aurelio", "aureliano", "aurelia", "oriel", "orel")
+    private val DEFAULT_VARIANTS = listOf(
+        "aurel",
+        "auriel",
+        "ariel",
+        "jarvis",
+        "gervis",
+        "jarvi",
+        "aurelio",
+        "aureliano",
+        "aurelia",
+        "oriel",
+        "orel"
+    )
     private val FILLER_PREFIX_WORDS = setOf("ehi", "hey", "ok", "okay", "ciao", "salve", "scusa", "dimmi")
 
     fun extractCommandAfterWakeWord(

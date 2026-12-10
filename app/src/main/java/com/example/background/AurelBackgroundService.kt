@@ -77,10 +77,12 @@ class AurelBackgroundService : Service() {
     private lateinit var voiceEngine: AurelVoiceEngine
 
     private var wakeWordEnabled = false
+    private var wakeAutoPaused = false
     private var configuredWakeWord = "Aurel"
     private var stoppedByUser = false
     private var bootStartedWithoutMicFgs = false
     private var autopilotTickerJob: Job? = null
+    private var wakeArmJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -92,7 +94,7 @@ class AurelBackgroundService : Service() {
         prefsStore = IntegrationsPreferencesStore(applicationContext)
         unifiedAi = UnifiedAiEngine()
         aiRepository = ButlerAiRepository(unifiedAi)
-        voiceEngine = AurelVoiceEngine(applicationContext)
+        voiceEngine = AurelVoiceEngine(applicationContext, isBackgroundEngine = true)
         ensureChannel()
 
         // Always keep background UnifiedAiEngine synced with FreeLLMAPI settings
@@ -154,6 +156,8 @@ class AurelBackgroundService : Service() {
         if (action == ACTION_STOP_SERVICE) {
             stoppedByUser = true
             wakeWordEnabled = false
+            wakeAutoPaused = false
+            wakeArmJob?.cancel()
             voiceEngine.stopListening()
             _isRunning.value = false
             _lastBackgroundStatus.value = "Servizio in background disattivato"
@@ -177,34 +181,44 @@ class AurelBackgroundService : Service() {
         promoteToForeground(
             statusText = when {
                 isAlarmTrigger -> "Risveglio mattutino AUREL in corso..."
-                bootStartedWithoutMicFgs -> "AUREL pronto dopo il riavvio — tocca \"Parla\" per ascolto \"Aurel\""
-                requestedWakeWord -> "In ascolto in background • Dica \"$configuredWakeWord\""
-                else -> "AUREL attivo in background — pronto ai comandi"
+                bootStartedWithoutMicFgs -> "AUREL pronto dopo il riavvio — tocca \"Parla\" per ascolto \"$configuredWakeWord\""
+                requestedWakeWord -> "In ascolto discreto • Dica \"$configuredWakeWord\" o \"Jarvis\""
+                else -> "AUREL attivo in background (microfono libero)"
             },
-            allowMicrophoneType = allowMicFgs && !isAlarmTrigger
+            allowMicrophoneType = allowMicFgs && !isAlarmTrigger && (requestedWakeWord || action == ACTION_SPEAK_OR_LISTEN || action == ACTION_REARM_WAKE_WORD)
         )
         _isRunning.value = true
 
         when (action) {
             ACTION_START_ALWAYS_ON -> {
+                val sameWakeAlreadyActive = wakeWordEnabled == requestedWakeWord &&
+                    requestedWakeWord &&
+                    !wakeAutoPaused &&
+                    voiceEngine.isWakeWordListening.value
                 wakeWordEnabled = requestedWakeWord
+                wakeAutoPaused = false
                 serviceScope.launch {
                     val latestCfg = prefsStore.freeLlmConfig.first()
                     unifiedAi.updateConfig(latestCfg)
                 }
                 if (wakeWordEnabled && allowMicFgs && hasMicPermission()) {
-                    armBackgroundWakeWord()
+                    if (!sameWakeAlreadyActive) {
+                        scheduleDeferredWakeArm(delayMs = 550L)
+                    }
                 } else if (bootStartedWithoutMicFgs) {
+                    wakeArmJob?.cancel()
                     voiceEngine.stopWakeWordListening()
-                    updateNotification("AUREL attivo in background • Tocca \"Parla\" o \"Riattiva Voce\" per ascoltare \"$configuredWakeWord\"")
+                    updateNotification("AUREL attivo in background • Tocca \"Parla\" o \"Ascolto\" per \"$configuredWakeWord / Jarvis\"")
                 } else {
+                    wakeArmJob?.cancel()
                     voiceEngine.stopWakeWordListening()
-                    updateNotification("AUREL attivo in background — usi \"Parla\" o risponda qui.")
+                    updateNotification("AUREL attivo in background (microfono libero) — usi \"Parla\" o risponda qui.")
                 }
             }
 
             ACTION_SPEAK_OR_LISTEN -> {
                 bootStartedWithoutMicFgs = false
+                wakeArmJob?.cancel()
                 if (hasMicPermission()) {
                     promoteToForeground("AUREL in ascolto vocale...", allowMicrophoneType = true)
                     startBackgroundVoiceCapture()
@@ -216,12 +230,27 @@ class AurelBackgroundService : Service() {
             ACTION_REARM_WAKE_WORD -> {
                 bootStartedWithoutMicFgs = false
                 wakeWordEnabled = true
+                wakeAutoPaused = false
                 if (hasMicPermission()) {
-                    promoteToForeground("In ascolto in background • Dica \"$configuredWakeWord\"", allowMicrophoneType = true)
-                    armBackgroundWakeWord()
+                    promoteToForeground("In ascolto discreto • Dica \"$configuredWakeWord\" o \"Jarvis\"", allowMicrophoneType = true)
+                    scheduleDeferredWakeArm(delayMs = 350L)
                 } else {
                     updateNotification("Permesso microfono richiesto per parola \"$configuredWakeWord\".")
                 }
+            }
+
+            ACTION_PAUSE_WAKE_WORD -> {
+                wakeWordEnabled = false
+                wakeAutoPaused = true
+                wakeArmJob?.cancel()
+                voiceEngine.stopWakeWordListening()
+                serviceScope.launch {
+                    prefsStore.saveBackgroundControlConfig(
+                        alwaysOnEnabled = true,
+                        wakeWordEnabled = false
+                    )
+                }
+                updateNotification("AUREL attivo in background • Microfono in pausa")
             }
 
             ACTION_REMOTE_COMMAND -> {
@@ -309,15 +338,32 @@ class AurelBackgroundService : Service() {
         _lastBackgroundStatus.value = statusText
     }
 
+    private fun scheduleDeferredWakeArm(delayMs: Long) {
+        wakeArmJob?.cancel()
+        wakeArmJob = serviceScope.launch {
+            delay(delayMs)
+            if (!stoppedByUser && wakeWordEnabled && !bootStartedWithoutMicFgs && hasMicPermission()) {
+                armBackgroundWakeWord()
+            }
+        }
+    }
+
     private fun armBackgroundWakeWord() {
         val word = configuredWakeWord.ifBlank { "Aurel" }
-        updateNotification("In ascolto in background • Dica \"$word\" o \"$word <comando>\"")
-        voiceEngine.startWakeWordListening(word) { inlineCommand ->
+        wakeAutoPaused = false
+        updateNotification("In ascolto discreto • Dica \"$word\" o \"Jarvis\"")
+        voiceEngine.startWakeWordListening(
+            wakeWord = word,
+            onAutoPaused = { reason ->
+                wakeAutoPaused = true
+                updateNotification("$reason Tocca \"Ascolto\" per riprendere.")
+            }
+        ) { inlineCommand ->
             if (!inlineCommand.isNullOrBlank()) {
-                // Single-utterance command: "Aurel accendi la torcia" executes right away!
+                // Single-utterance command: "Aurel/Jarvis accendi la torcia" executes right away!
                 handleBackgroundCommand(inlineCommand, speakAloud = true)
             } else {
-                // Standalone wake word: "Aurel" -> greet & open voice capture
+                // Standalone wake word: "Aurel" / "Jarvis" -> greet & open voice capture
                 voiceEngine.speak("Sì, la ascolto.") {
                     startBackgroundVoiceCapture()
                 }
@@ -331,7 +377,7 @@ class AurelBackgroundService : Service() {
             if (transcript.isNotBlank()) {
                 handleBackgroundCommand(transcript, speakAloud = true)
             } else if (wakeWordEnabled && hasMicPermission()) {
-                armBackgroundWakeWord()
+                scheduleDeferredWakeArm(delayMs = 800L)
             }
         }
     }
@@ -350,13 +396,14 @@ class AurelBackgroundService : Service() {
             val inboxItems = employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty()
             val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
 
+            val allowExternalIntel = prefsStore.privacyConsentConfig.first().externalServicesConsent
             val city = profile?.cityName ?: "Milano"
             val lat = profile?.latitude ?: 45.4642
             val lon = profile?.longitude ?: 9.1900
 
-            val weatherJob = async { liveIntel.fetchWeather(city, lat, lon).getOrNull() }
-            val newsJob = async { liveIntel.fetchLiveNews().getOrNull().orEmpty() }
-            val marketsJob = async { liveIntel.fetchLiveMarkets().getOrNull() }
+            val weatherJob = async { if (allowExternalIntel) liveIntel.fetchWeather(city, lat, lon).getOrNull() else null }
+            val newsJob = async { if (allowExternalIntel) liveIntel.fetchLiveNews().getOrNull().orEmpty() else emptyList() }
+            val marketsJob = async { if (allowExternalIntel) liveIntel.fetchLiveMarkets().getOrNull() else null }
 
             val replyRes = aiRepository.askAurel(
                 userMessage = userText,
@@ -391,11 +438,11 @@ class AurelBackgroundService : Service() {
                 if (speakAloud) {
                     voiceEngine.speak(finalMessage, reply.voiceToneStyle) {
                         if (wakeWordEnabled && hasMicPermission()) {
-                            armBackgroundWakeWord()
+                            scheduleDeferredWakeArm(delayMs = 900L)
                         }
                     }
                 } else if (wakeWordEnabled && hasMicPermission()) {
-                    armBackgroundWakeWord()
+                    scheduleDeferredWakeArm(delayMs = 900L)
                 }
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Errore comunicazione AI in background."
@@ -403,7 +450,7 @@ class AurelBackgroundService : Service() {
                 if (speakAloud) {
                     voiceEngine.speak("Mi scusi, si è verificato un problema con il servizio AI.") {
                         if (wakeWordEnabled && hasMicPermission()) {
-                            armBackgroundWakeWord()
+                            scheduleDeferredWakeArm(delayMs = 900L)
                         }
                     }
                 }
@@ -421,13 +468,16 @@ class AurelBackgroundService : Service() {
             val inboxItems = employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty()
             val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
 
-            val weather = liveIntel.fetchWeather(
-                profile?.cityName ?: "Milano",
-                profile?.latitude ?: 45.4642,
-                profile?.longitude ?: 9.1900
-            ).getOrNull()
-            val news = liveIntel.fetchLiveNews().getOrNull().orEmpty()
-            val markets = liveIntel.fetchLiveMarkets().getOrNull()
+            val allowExternalIntel = prefsStore.privacyConsentConfig.first().externalServicesConsent
+            val weather = if (allowExternalIntel) {
+                liveIntel.fetchWeather(
+                    profile?.cityName ?: "Milano",
+                    profile?.latitude ?: 45.4642,
+                    profile?.longitude ?: 9.1900
+                ).getOrNull()
+            } else null
+            val news = if (allowExternalIntel) liveIntel.fetchLiveNews().getOrNull().orEmpty() else emptyList()
+            val markets = if (allowExternalIntel) liveIntel.fetchLiveMarkets().getOrNull() else null
 
             aiRepository.generateMorningBriefing(
                 profile = profile,
@@ -447,7 +497,7 @@ class AurelBackgroundService : Service() {
                 )
                 updateNotification(briefing.greeting)
                 voiceEngine.speak(briefing.spokenScript) {
-                    if (wakeWordEnabled && hasMicPermission()) armBackgroundWakeWord()
+                    if (wakeWordEnabled && hasMicPermission()) scheduleDeferredWakeArm(delayMs = 900L)
                 }
             }.onFailure {
                 updateNotification("Impossibile generare il briefing in background.")
@@ -633,6 +683,13 @@ class AurelBackgroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val pauseMicPending = PendingIntent.getService(
+            this,
+            107,
+            Intent(this, AurelBackgroundService::class.java).apply { action = ACTION_PAUSE_WAKE_WORD },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val briefingPending = PendingIntent.getService(
             this,
             104,
@@ -659,10 +716,10 @@ class AurelBackgroundService : Service() {
             .addAction(replyAction)
             .addAction(android.R.drawable.ic_btn_speak_now, "Parla", overlayIntent)
 
-        if (bootStartedWithoutMicFgs) {
-            builder.addAction(android.R.drawable.ic_btn_speak_now, "Ascolto \"$configuredWakeWord\"", rearmPending)
+        if (bootStartedWithoutMicFgs || wakeAutoPaused || !wakeWordEnabled) {
+            builder.addAction(android.R.drawable.ic_btn_speak_now, "Ascolto", rearmPending)
         } else {
-            builder.addAction(android.R.drawable.ic_menu_today, "Briefing", briefingPending)
+            builder.addAction(android.R.drawable.ic_media_pause, "Pausa Mic", pauseMicPending)
         }
 
         return builder
@@ -699,6 +756,7 @@ class AurelBackgroundService : Service() {
         const val ACTION_STOP_SERVICE = "com.example.action.STOP_AUREL_BG"
         const val ACTION_SPEAK_OR_LISTEN = "com.example.action.SPEAK_OR_LISTEN"
         const val ACTION_REARM_WAKE_WORD = "com.example.action.REARM_WAKE_WORD"
+        const val ACTION_PAUSE_WAKE_WORD = "com.example.action.PAUSE_WAKE_WORD"
         const val ACTION_REMOTE_COMMAND = "com.example.action.REMOTE_COMMAND"
         const val ACTION_QUICK_BRIEFING = "com.example.action.QUICK_BRIEFING"
         const val ACTION_TRIGGER_WAKE_ALARM = "com.example.action.TRIGGER_WAKE_ALARM"

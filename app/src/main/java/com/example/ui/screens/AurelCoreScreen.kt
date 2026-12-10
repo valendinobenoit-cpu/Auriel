@@ -112,7 +112,7 @@ fun AurelCoreScreen(
     morningBriefing: MorningBriefing?,
     isOnline: Boolean,
     canReplaySpeech: Boolean,
-    activeAiProvider: String = "Firebase AI Logic",
+    activeAiProvider: String = "FreeLLMAPI (49 AI)",
     markAgentActivity: String? = null,
     onMicClick: (Boolean) -> Unit,
     onInterruptClick: () -> Unit,
@@ -173,13 +173,11 @@ fun AurelCoreScreen(
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            if (hasAudioPermission()) {
-                onToggleBackground(true)
-            } else {
-                alwaysOnAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
+    ) { _ ->
+        if (hasAudioPermission()) {
+            onToggleBackground(true)
+        } else {
+            alwaysOnAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -459,47 +457,18 @@ fun AurelCoreScreen(
                         Text(
                             text = when {
                                 isBackgroundActive && profile?.wakeWordEnabled == true ->
-                                    "Sempre Attivo: ON • Dica \"${profile.wakeWord.ifBlank { "Aurel" }}\" ad app chiusa"
+                                    "Sempre Attivo: ON • Dica \"${profile.wakeWord.ifBlank { "Aurel" }}\" o \"Jarvis\""
                                 isBackgroundActive && accessibilityActive ->
                                     "Sempre Attivo: ON • Controllo Completo Attivo"
                                 isBackgroundActive ->
-                                    "Sempre Attivo: ON (Tocca per gestire)"
+                                    "Sempre Attivo: ON (Microfono libero • Tocca per gestire)"
                                 else ->
-                                    "Sempre Attivo: OFF • Tocca per attivare \"Aurel\" ad app chiusa"
+                                    "Sempre Attivo: OFF • Tocca per attivare \"Aurel / Jarvis\" in background"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (isBackgroundActive) EmeraldVerified else ChampagneGold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                         )
-                    }
-
-                    val aiNeedsFreeLlm = activeAiProvider.contains("da configurare", ignoreCase = true) ||
-                        activeAiProvider.contains("non disponibile", ignoreCase = true)
-                    val isUsingFreeLlm = activeAiProvider.startsWith("FreeLLMAPI", ignoreCase = true) && !aiNeedsFreeLlm
-                    if (!isUsingFreeLlm) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = SurfaceGlass.copy(alpha = 0.88f),
-                            border = BorderStroke(
-                                1.dp,
-                                (if (aiNeedsFreeLlm) WarmAmberGold else ChampagneGold).copy(alpha = 0.65f)
-                            ),
-                            modifier = Modifier
-                                .clickable(onClick = onOpenFreeLlmConfig)
-                                .testTag("connect_freellmapi_pill")
-                        ) {
-                            Text(
-                                text = if (aiNeedsFreeLlm) {
-                                    "FreeLLMAPI da configurare • Tocca qui per attivare in app"
-                                } else {
-                                    "Configura FreeLLMAPI in App • Gemini Fallback attivo"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (aiNeedsFreeLlm) WarmAmberGold else ChampagneGold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                        }
                     }
 
                     if (voiceError != null) {

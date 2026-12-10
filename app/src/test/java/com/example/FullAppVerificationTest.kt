@@ -10,7 +10,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.AiRoutingMode
 import com.example.ai.ButlerAiRepository
 import com.example.ai.FreeLlmConfig
 import com.example.ai.UnifiedAiEngine
@@ -338,7 +337,6 @@ class FullAppVerificationTest {
                     FreeLlmConfig(
                         baseUrl = "http://127.0.0.1:$port/v1",
                         modelId = "auto",
-                        routingMode = AiRoutingMode.FREELMMAPI_ONLY,
                         lastConnectionOk = true
                     )
                 )
@@ -367,7 +365,6 @@ class FullAppVerificationTest {
             assertTrue(savedMsgs.any { it.role == "USER" && it.text == "Aurel verifica tutto" })
             assertTrue(savedMsgs.any { it.role == "AUREL" && it.text.contains("FreeLLMAPI") })
             assertEquals(1, unifiedAi.telemetry.value.freeLlmRequests)
-            assertEquals(0, unifiedAi.telemetry.value.firebaseAiRequests)
         } finally {
             server.stop(0)
             db.close()

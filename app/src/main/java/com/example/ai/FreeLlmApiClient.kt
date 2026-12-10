@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -31,26 +32,6 @@ import java.util.concurrent.atomic.AtomicReference
 
 val Context.integrationsDataStore: DataStore<Preferences> by preferencesDataStore(name = "aurel_mark_integrations")
 
-enum class AiRoutingMode(val labelIt: String, val descriptionIt: String) {
-    FREELMMAPI_THEN_FIREBASE(
-        "FreeLLMAPI → Firebase AI Fallback",
-        "Usa il router GitHub tashfeenahmed/freellmapi quando attivo, con failover automatico su Firebase AI Logic"
-    ),
-    FIREBASE_ONLY(
-        "Solo Firebase AI Logic",
-        "Usa direttamente Gemini via Firebase AI Logic protetto da App Check"
-    ),
-    FREELMMAPI_ONLY(
-        "Solo FreeLLMAPI",
-        "Instrada le richieste esclusivamente verso il server OpenAI-compatibile FreeLLMAPI configurato"
-    );
-
-    companion object {
-        fun fromRaw(raw: String?): AiRoutingMode =
-            entries.firstOrNull { it.name == raw } ?: FREELMMAPI_THEN_FIREBASE
-    }
-}
-
 data class InAppFreeLlmProvider(
     val id: String,
     val presetId: String,
@@ -68,7 +49,8 @@ data class FreeLlmProviderPreset(
     val name: String,
     val baseUrl: String,
     val defaultModel: String,
-    val hintIt: String
+    val hintIt: String,
+    val allowsKeyless: Boolean = false
 )
 
 object FreeLlmProviderCatalog {
@@ -78,7 +60,7 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free", "Modelli :free • openrouter.ai/keys"),
         FreeLlmProviderPreset("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "Meta-Llama-3.3-70B-Instruct", "Free tier Llama 70B • cloud.sambanova.ai"),
         FreeLlmProviderPreset("mistral", "Mistral AI", "https://api.mistral.ai/v1", "mistral-small-latest", "Free tier Experiment • console.mistral.ai"),
-        FreeLlmProviderPreset("gemini_openai", "Gemini (AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "Chiave AI Studio personale (oltre a Firebase già attivo)"),
+        FreeLlmProviderPreset("gemini_openai", "Gemini (AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "Chiave AI Studio personale • aistudio.google.com/apikey"),
         FreeLlmProviderPreset("github", "GitHub Models", "https://models.inference.ai.azure.com", "gpt-4o-mini", "Token GitHub PAT gratuito • github.com/marketplace/models"),
         FreeLlmProviderPreset("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct", "Crediti gratuiti • build.nvidia.com"),
         FreeLlmProviderPreset("together", "Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo-Free", "Modelli free-tier • api.together.xyz"),
@@ -86,7 +68,7 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("cohere", "Cohere", "https://api.cohere.ai/compatibility/v1", "command-r-plus-08-2024", "Trial key gratuita • dashboard.cohere.com"),
         FreeLlmProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "API OpenAI-compat • platform.deepseek.com"),
         FreeLlmProviderPreset("huggingface", "HuggingFace", "https://router.huggingface.co/v1", "Qwen/Qwen2.5-72B-Instruct", "HF Token gratuito • huggingface.co/settings/tokens"),
-        FreeLlmProviderPreset("cloudflare", "Cloudflare AI", "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "10.000 neurons/giorno gratis (sostituisci ACCOUNT_ID)"),
+        FreeLlmProviderPreset("cloudflare", "Cloudflare AI", "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "10.000 neurons/giorno gratis (ACCOUNT_ID)"),
         FreeLlmProviderPreset("hyperbolic", "Hyperbolic", "https://api.hyperbolic.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct", "Crediti di prova gratuiti • app.hyperbolic.xyz"),
         FreeLlmProviderPreset("chutes", "Chutes AI", "https://llm.chutes.ai/v1", "deepseek-ai/DeepSeek-V3-0324", "Inference decentralizzata • chutes.ai"),
         FreeLlmProviderPreset("glhf", "GLHF Chat", "https://glhf.chat/api/openai/v1", "hf:meta-llama/Llama-3.3-70B-Instruct", "Free tier modelli open-source • glhf.chat"),
@@ -120,21 +102,68 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("aimlapi", "AI/ML API", "https://api.aimlapi.com/v1", "gpt-4o-mini", "Gateway multi-modello • aimlapi.com"),
         FreeLlmProviderPreset("requesty", "Requesty", "https://router.requesty.ai/v1", "openai/gpt-4o-mini", "Router LLM unificato • requesty.ai"),
         FreeLlmProviderPreset("venice", "Venice AI", "https://api.venice.ai/api/v1", "llama-3.3-70b", "Privacy inference • venice.ai"),
-        FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Endpoint open comunitario • pollinations.ai"),
-        FreeLlmProviderPreset("custom", "Custom /v1", "http://127.0.0.1:3001/v1", "auto", "Qualsiasi endpoint OpenAI-compatibile (/v1)")
+        FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Endpoint open comunitario • pollinations.ai", allowsKeyless = true),
+        FreeLlmProviderPreset("custom", "Locale / :3001", "http://127.0.0.1:3001/v1", "auto", "Gateway FreeLLMAPI locale o personalizzato (/v1)", allowsKeyless = true)
     )
 
     fun findById(id: String): FreeLlmProviderPreset? = presets.firstOrNull { it.id == id }
+
+    fun allowsKeyless(presetId: String): Boolean = findById(presetId)?.allowsKeyless == true
+
+    fun sanitizeBuildSecret(raw: String): String {
+        val cleaned = raw.trim().trim('"')
+        return if (cleaned.isBlank() ||
+            cleaned.equals("UNSET", ignoreCase = true) ||
+            cleaned.startsWith("OPTIONAL_", ignoreCase = true)
+        ) {
+            ""
+        } else {
+            cleaned
+        }
+    }
+
+    fun buildTimeKeyForPreset(presetId: String): String = sanitizeBuildSecret(
+        when (presetId) {
+            "groq" -> BuildConfig.GROQ_API_KEY
+            "cerebras" -> BuildConfig.CEREBRAS_API_KEY
+            "openrouter" -> BuildConfig.OPENROUTER_API_KEY
+            "sambanova" -> BuildConfig.SAMBANOVA_API_KEY
+            "mistral" -> BuildConfig.MISTRAL_API_KEY
+            "gemini_openai" -> BuildConfig.GEMINI_API_KEY
+            "github" -> BuildConfig.GITHUB_MODELS_TOKEN
+            "nvidia" -> BuildConfig.NVIDIA_API_KEY
+            "together" -> BuildConfig.TOGETHER_API_KEY
+            "fireworks" -> BuildConfig.FIREWORKS_API_KEY
+            "cohere" -> BuildConfig.COHERE_API_KEY
+            "deepseek" -> BuildConfig.DEEPSEEK_API_KEY
+            "huggingface" -> BuildConfig.HUGGINGFACE_API_KEY
+            else -> ""
+        }
+    )
+
+    fun defaultInAppProviders(): List<InAppFreeLlmProvider> = presets.map { preset ->
+        val buildKey = buildTimeKeyForPreset(preset.id)
+        InAppFreeLlmProvider(
+            id = "builtin_${preset.id}",
+            presetId = preset.id,
+            name = preset.name,
+            baseUrl = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl),
+            apiKey = buildKey,
+            modelId = preset.defaultModel,
+            enabled = true,
+            lastConnectionOk = buildKey.isNotBlank() || preset.allowsKeyless,
+            lastModels = listOf(preset.defaultModel)
+        )
+    }
 }
 
 data class FreeLlmConfig(
-    val baseUrl: String = "",
-    val apiKey: String = "",
+    val baseUrl: String = FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.FREELMMAPI_BASE_URL),
+    val apiKey: String = FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.FREELMMAPI_API_KEY),
     val modelId: String = "auto",
-    val routingMode: AiRoutingMode = AiRoutingMode.FREELMMAPI_THEN_FIREBASE,
     val lastDiscoveredModels: List<String> = emptyList(),
     val lastConnectionOk: Boolean = false,
-    val inAppProviders: List<InAppFreeLlmProvider> = emptyList()
+    val inAppProviders: List<InAppFreeLlmProvider> = FreeLlmProviderCatalog.defaultInAppProviders()
 ) {
     val hasExternalServerConfigured: Boolean
         get() = FreeLlmApiClient.normalizeBaseV1Url(baseUrl).let {
@@ -143,6 +172,13 @@ data class FreeLlmConfig(
 
     val activeInAppProviders: List<InAppFreeLlmProvider>
         get() = inAppProviders.filter { it.enabled && it.baseUrl.isNotBlank() }
+
+    val readyInAppProviders: List<InAppFreeLlmProvider>
+        get() = activeInAppProviders.filter { provider ->
+            provider.apiKey.isNotBlank() ||
+                provider.baseUrl.startsWith("http://") ||
+                FreeLlmProviderCatalog.allowsKeyless(provider.presetId)
+        }
 
     val isFreeLlmConfigured: Boolean
         get() = hasExternalServerConfigured || activeInAppProviders.isNotEmpty()
@@ -199,7 +235,6 @@ class IntegrationsPreferencesStore(private val context: Context) {
         val FREE_LLM_BASE_URL = stringPreferencesKey("freellm_base_url")
         val FREE_LLM_API_KEY = stringPreferencesKey("freellm_api_key")
         val FREE_LLM_MODEL_ID = stringPreferencesKey("freellm_model_id")
-        val AI_ROUTING_MODE = stringPreferencesKey("ai_routing_mode")
         val FREE_LLM_MODELS_CSV = stringPreferencesKey("freellm_models_csv")
         val FREE_LLM_CONN_OK = booleanPreferencesKey("freellm_conn_ok")
         val IN_APP_PROVIDERS_JSON = stringPreferencesKey("freellm_in_app_providers_json")
@@ -235,18 +270,39 @@ class IntegrationsPreferencesStore(private val context: Context) {
     }
 
     val freeLlmConfig: Flow<FreeLlmConfig> = context.integrationsDataStore.data.map { prefs ->
+        val rawProviders = prefs[Keys.IN_APP_PROVIDERS_JSON]
+        val parsedProviders = if (rawProviders.isNullOrBlank()) {
+            FreeLlmProviderCatalog.defaultInAppProviders()
+        } else {
+            parseInAppProviders(rawProviders).map { provider ->
+                if (provider.apiKey.isBlank()) {
+                    val buildKey = FreeLlmProviderCatalog.buildTimeKeyForPreset(provider.presetId)
+                    if (buildKey.isNotBlank()) provider.copy(apiKey = buildKey, lastConnectionOk = true) else provider
+                } else {
+                    provider
+                }
+            }
+        }
+        val savedBaseUrl = prefs[Keys.FREE_LLM_BASE_URL].orEmpty().trim()
+        val effectiveBaseUrl = savedBaseUrl.ifBlank {
+            FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.FREELMMAPI_BASE_URL)
+        }
+        val savedKey = prefs[Keys.FREE_LLM_API_KEY].orEmpty().trim()
+        val effectiveKey = savedKey.ifBlank {
+            FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.FREELMMAPI_API_KEY)
+        }
+
         FreeLlmConfig(
-            baseUrl = prefs[Keys.FREE_LLM_BASE_URL].orEmpty().trim(),
-            apiKey = prefs[Keys.FREE_LLM_API_KEY].orEmpty().trim(),
+            baseUrl = effectiveBaseUrl,
+            apiKey = effectiveKey,
             modelId = prefs[Keys.FREE_LLM_MODEL_ID]?.ifBlank { "auto" } ?: "auto",
-            routingMode = AiRoutingMode.fromRaw(prefs[Keys.AI_ROUTING_MODE]),
             lastDiscoveredModels = prefs[Keys.FREE_LLM_MODELS_CSV]
                 ?.split(",")
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 .orEmpty(),
             lastConnectionOk = prefs[Keys.FREE_LLM_CONN_OK] ?: false,
-            inAppProviders = parseInAppProviders(prefs[Keys.IN_APP_PROVIDERS_JSON])
+            inAppProviders = parsedProviders
         )
     }
 
@@ -296,7 +352,6 @@ class IntegrationsPreferencesStore(private val context: Context) {
             prefs[Keys.FREE_LLM_BASE_URL] = config.baseUrl.trim()
             prefs[Keys.FREE_LLM_API_KEY] = config.apiKey.trim()
             prefs[Keys.FREE_LLM_MODEL_ID] = config.modelId.trim().ifBlank { "auto" }
-            prefs[Keys.AI_ROUTING_MODE] = config.routingMode.name
             prefs[Keys.FREE_LLM_MODELS_CSV] = config.lastDiscoveredModels.joinToString(",")
             prefs[Keys.FREE_LLM_CONN_OK] = config.lastConnectionOk
             prefs[Keys.IN_APP_PROVIDERS_JSON] = encodeInAppProviders(config.inAppProviders)
@@ -409,7 +464,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
 }
 
 /**
- * Client for `tashfeenahmed/freellmapi` OpenAI-compatible `/v1` gateway.
+ * Client for `tashfeenahmed/freellmapi` OpenAI-compatible `/v1` gateway and 49 built-in providers.
  */
 class FreeLlmApiClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -426,7 +481,7 @@ class FreeLlmApiClient(
             try {
                 val v1 = normalizeBaseV1Url(baseUrl)
                 require(v1.startsWith("http://") || v1.startsWith("https://")) {
-                    "Inserisca un URL valido (es. http://10.0.2.2:8080/v1 o https://...)"
+                    "URL endpoint non valido."
                 }
                 val reqBuilder = Request.Builder()
                     .url("$v1/models")
@@ -499,7 +554,7 @@ class FreeLlmApiClient(
         } else {
             Result.failure(
                 IllegalStateException(
-                    "Nessun server FreeLLMAPI trovato su porta $port (Termux o rete Wi-Fi locale). Avvia FreeLLMAPI sul PC o inserisci l'URL manualmente."
+                    "Nessun server FreeLLMAPI trovato su porta $port (Termux o Wi-Fi locale)."
                 )
             )
         }
@@ -533,7 +588,7 @@ class FreeLlmApiClient(
         try {
             val v1 = normalizeBaseV1Url(config.baseUrl)
             require(v1.startsWith("http://") || v1.startsWith("https://")) {
-                "URL base FreeLLMAPI non configurato."
+                "URL base FreeLLMAPI non valido."
             }
 
             val messages = JSONArray().apply {
@@ -561,8 +616,6 @@ class FreeLlmApiClient(
                 maxTokens = maxTokens
             )
 
-            // Some upstream free providers behind FreeLLMAPI reject `response_format: {type: json_object}`
-            // with HTTP 400/422. Retry cleanly once without `response_format` and extract JSON from text.
             if (expectJsonObject && firstAttempt.httpCode in listOf(400, 422)) {
                 val fallbackAttempt = executeCompletionCall(
                     v1Url = v1,
@@ -602,7 +655,6 @@ class FreeLlmApiClient(
             val normalizedUrl = normalizeBaseV1Url(provider.baseUrl)
             val modelsRes = testModelsEndpoint(normalizedUrl, provider.apiKey)
             if (modelsRes.isSuccess) return@withContext modelsRes
-            // Some providers (e.g. GitHub Models or Gemini OpenAI compat) may restrict /models or require POST test
             val resolvedModel = resolveProviderModel(provider)
             val pingRes = chatCompletionForProvider(
                 provider = provider.copy(baseUrl = normalizedUrl, modelId = resolvedModel),
@@ -878,8 +930,7 @@ class FreeLlmApiClient(
             if (!trimmed.startsWith("```")) return trimmed
             val lines = trimmed.lines()
             if (lines.size <= 2) return trimmed.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-            val inner = lines.drop(1).dropLastWhile { it.trim() == "```" }.joinToString("\n").trim()
-            return inner
+            return lines.drop(1).dropLastWhile { it.trim() == "```" }.joinToString("\n").trim()
         }
 
         fun extractJsonObject(text: String): String {

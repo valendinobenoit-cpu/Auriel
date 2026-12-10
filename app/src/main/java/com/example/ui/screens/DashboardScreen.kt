@@ -159,7 +159,7 @@ fun DashboardScreen(
     socialPosts: List<SocialPost> = emptyList(),
     auditLogs: List<EmployeeAuditEntry> = emptyList(),
     capabilities: DeviceCapabilitiesSnapshot = DeviceCapabilitiesSnapshot(),
-    activeAiProvider: String = "Firebase AI Logic",
+    activeAiProvider: String = "FreeLLMAPI (49 AI)",
     onStartAutonomousGoal: (String) -> Unit = {},
     onStopAllAutonomous: () -> Unit = {},
     onRunProactiveScan: () -> Unit = {},

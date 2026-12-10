@@ -1,7 +1,12 @@
 package com.example.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,20 +17,72 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.model.VoiceGender
 import com.example.model.VoiceToneStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "AurelVoiceEngine"
 
-class AurelVoiceEngine(context: Context) {
+/**
+ * Coordinates microphone ownership across foreground UI and [com.example.background.AurelBackgroundService]
+ * inside the app process so two SpeechRecognizers never collide on the device microphone.
+ */
+object AurelMicCoordinator {
+    private var foregroundRef: WeakReference<AurelVoiceEngine>? = null
+    private var backgroundRef: WeakReference<AurelVoiceEngine>? = null
+    @Volatile
+    private var foregroundHoldingMic: Boolean = false
+
+    fun register(engine: AurelVoiceEngine, isBackgroundEngine: Boolean) {
+        if (isBackgroundEngine) {
+            backgroundRef = WeakReference(engine)
+        } else {
+            foregroundRef = WeakReference(engine)
+        }
+    }
+
+    fun unregister(engine: AurelVoiceEngine, isBackgroundEngine: Boolean) {
+        if (isBackgroundEngine) {
+            if (backgroundRef?.get() === engine) backgroundRef = null
+        } else {
+            if (foregroundRef?.get() === engine) {
+                foregroundRef = null
+                foregroundHoldingMic = false
+                backgroundRef?.get()?.resumeWakeWordIfPaused()
+            }
+        }
+    }
+
+    fun onForegroundMicAcquired() {
+        foregroundHoldingMic = true
+        backgroundRef?.get()?.pauseWakeWordTemporarily()
+    }
+
+    fun onForegroundMicReleased() {
+        foregroundHoldingMic = false
+        backgroundRef?.get()?.resumeWakeWordIfPaused()
+    }
+
+    fun isForegroundBusy(): Boolean {
+        val fg = foregroundRef?.get() ?: return false
+        return foregroundHoldingMic || fg.isListening.value || fg.isSpeaking.value
+    }
+}
+
+class AurelVoiceEngine(
+    context: Context,
+    private val isBackgroundEngine: Boolean = false
+) {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -37,11 +94,20 @@ class AurelVoiceEngine(context: Context) {
     private var lastSpokenText: String? = null
     private var lastToneStyle = VoiceToneStyle.WARM_CALM
     private var finalUtteranceId: String? = null
+
     private var wakeWordModeActive = false
+    private var wakePausedByCoordinator = false
     private var wakeWordText = "aurel"
+    private var consecutiveWakeErrors = 0
+    private var isSelfRecognizerActive = false
+    private var externalRecordingBusy = false
+    private var micSessionGen = 0
+    private var pendingRestartRunnable: Runnable? = null
+    private var audioRecordingCallback: AudioManager.AudioRecordingCallback? = null
 
     private var onFinalTranscript: ((String) -> Unit)? = null
     private var onWakeWordCommandHeard: ((String?) -> Unit)? = null
+    private var onWakeAutoPausedCallback: ((String) -> Unit)? = null
     private var onSpeechFinishedCallback: (() -> Unit)? = null
 
     private val _isListening = MutableStateFlow(false)
@@ -66,6 +132,7 @@ class AurelVoiceEngine(context: Context) {
         get() = SpeechRecognizer.isRecognitionAvailable(appContext)
 
     init {
+        AurelMicCoordinator.register(this, isBackgroundEngine)
         initTts()
     }
 
@@ -89,6 +156,9 @@ class AurelVoiceEngine(context: Context) {
                             mainHandler.post {
                                 val cb = onSpeechFinishedCallback
                                 onSpeechFinishedCallback = null
+                                if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                                    AurelMicCoordinator.onForegroundMicReleased()
+                                }
                                 cb?.invoke()
                             }
                         }
@@ -99,6 +169,9 @@ class AurelVoiceEngine(context: Context) {
                         if (utteranceId == null || utteranceId == finalUtteranceId) {
                             _isSpeaking.value = false
                             _audioLevel.value = 0f
+                            if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                                mainHandler.post { AurelMicCoordinator.onForegroundMicReleased() }
+                            }
                         }
                     }
                 })
@@ -174,8 +247,12 @@ class AurelVoiceEngine(context: Context) {
             return
         }
 
-        // Stop active mic before speaking so Aurel doesn't listen to itself unless interrupted
-        stopListeningInternal()
+        if (!isBackgroundEngine) {
+            AurelMicCoordinator.onForegroundMicAcquired()
+        }
+        cancelPendingWakeRestart()
+        // Stop active mic before speaking so Aurel doesn't listen to itself
+        stopListeningInternal(destroyRecognizer = false)
         applyVoiceProfile(currentGender)
 
         val segments = splitIntoNaturalSegments(clean)
@@ -221,6 +298,9 @@ class AurelVoiceEngine(context: Context) {
             _isSpeaking.value = false
             _audioLevel.value = 0f
         }
+        if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+            AurelMicCoordinator.onForegroundMicReleased()
+        }
     }
 
     fun canResumeLastSpeech(): Boolean = !lastSpokenText.isNullOrBlank()
@@ -235,16 +315,25 @@ class AurelVoiceEngine(context: Context) {
         _voiceError.value = null
         interruptSpeech()
         wakeWordModeActive = false
+        wakePausedByCoordinator = false
         _isWakeWordListening.value = false
+        cancelPendingWakeRestart()
         onFinalTranscript = onTranscript
 
         if (!isSpeechRecognitionSupported) {
             _voiceError.value = "Riconoscimento vocale di sistema non disponibile su questo dispositivo."
             return
         }
+        if (!hasRecordAudioPermission()) {
+            _voiceError.value = "Permesso microfono necessario."
+            return
+        }
 
+        if (!isBackgroundEngine) {
+            AurelMicCoordinator.onForegroundMicAcquired()
+        }
         mainHandler.post {
-            startRecognizerInternal(isWakeLoop = false)
+            startRecognizerInternal(isWakeLoop = false, forceFreshRecognizer = true)
         }
     }
 
@@ -252,67 +341,262 @@ class AurelVoiceEngine(context: Context) {
         wakeWord: String,
         onDetected: () -> Unit
     ) {
-        startWakeWordListening(wakeWord) { _ -> onDetected() }
+        startWakeWordListening(wakeWord = wakeWord, onAutoPaused = null) { _ -> onDetected() }
     }
 
     fun startWakeWordListening(
         wakeWord: String = "Aurel",
+        onAutoPaused: ((String) -> Unit)? = null,
         onWakeDetected: (inlineCommand: String?) -> Unit
     ) {
         wakeWordText = wakeWord.trim().lowercase(Locale.ITALIAN).ifBlank { "aurel" }
         onWakeWordCommandHeard = onWakeDetected
+        onWakeAutoPausedCallback = onAutoPaused
         if (!isSpeechRecognitionSupported) {
             _voiceError.value = "Parola di risveglio non supportata su questo dispositivo."
             return
         }
-        if (_isListening.value || _isSpeaking.value) return
-        wakeWordModeActive = true
-        _isWakeWordListening.value = true
-        mainHandler.post {
-            startRecognizerInternal(isWakeLoop = true)
+        if (!hasRecordAudioPermission()) {
+            _voiceError.value = "Permesso microfono necessario per la parola di risveglio."
+            return
         }
+        if (_isListening.value || _isSpeaking.value) return
+
+        if (isBackgroundEngine && AurelMicCoordinator.isForegroundBusy()) {
+            wakeWordModeActive = true
+            wakePausedByCoordinator = true
+            _isWakeWordListening.value = false
+            return
+        }
+
+        if (!isBackgroundEngine) {
+            AurelMicCoordinator.onForegroundMicAcquired()
+        }
+        wakeWordModeActive = true
+        wakePausedByCoordinator = false
+        consecutiveWakeErrors = 0
+        _isWakeWordListening.value = true
+        registerRecordingMonitorIfNeeded()
+        scheduleWakeRestart(delayMs = 250L, forceFreshRecognizer = speechRecognizer == null)
+    }
+
+    fun pauseWakeWordTemporarily() {
+        if (!wakeWordModeActive) return
+        wakePausedByCoordinator = true
+        _isWakeWordListening.value = false
+        mainHandler.post {
+            cancelPendingWakeRestart()
+            stopListeningInternal(destroyRecognizer = true)
+        }
+    }
+
+    fun resumeWakeWordIfPaused() {
+        if (!wakeWordModeActive || !wakePausedByCoordinator) return
+        if (isBackgroundEngine && AurelMicCoordinator.isForegroundBusy()) return
+        if (_isListening.value || _isSpeaking.value || !hasRecordAudioPermission()) return
+        wakePausedByCoordinator = false
+        _isWakeWordListening.value = true
+        scheduleWakeRestart(delayMs = 850L, forceFreshRecognizer = true)
     }
 
     fun stopWakeWordListening() {
         wakeWordModeActive = false
+        wakePausedByCoordinator = false
         _isWakeWordListening.value = false
+        unregisterRecordingMonitor()
         mainHandler.post {
-            stopListeningInternal()
+            cancelPendingWakeRestart()
+            stopListeningInternal(destroyRecognizer = true)
+            if (!isBackgroundEngine && !_isListening.value && !_isSpeaking.value) {
+                AurelMicCoordinator.onForegroundMicReleased()
+            }
         }
     }
 
     fun stopListening() {
         wakeWordModeActive = false
+        wakePausedByCoordinator = false
         _isWakeWordListening.value = false
+        unregisterRecordingMonitor()
         mainHandler.post {
-            stopListeningInternal()
+            cancelPendingWakeRestart()
+            stopListeningInternal(destroyRecognizer = true)
+            if (!isBackgroundEngine && !_isSpeaking.value) {
+                AurelMicCoordinator.onForegroundMicReleased()
+            }
         }
     }
 
-    private fun stopListeningInternal() {
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun isAudioSubsystemBusyForWakeLoop(): Boolean {
+        val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        if (mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
+        ) {
+            return true
+        }
+        if (externalRecordingBusy) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val activeConfigs = runCatching { audioManager?.activeRecordingConfigurations.orEmpty() }.getOrDefault(emptyList())
+            if (!isSelfRecognizerActive && activeConfigs.isNotEmpty()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun registerRecordingMonitorIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || audioRecordingCallback != null) return
+        val am = audioManager ?: return
+        val callback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                val active = !configs.isNullOrEmpty()
+                if (!isSelfRecognizerActive && active) {
+                    externalRecordingBusy = true
+                } else if (!active) {
+                    externalRecordingBusy = false
+                }
+            }
+        }
+        runCatching {
+            am.registerAudioRecordingCallback(callback, mainHandler)
+            audioRecordingCallback = callback
+        }
+    }
+
+    private fun unregisterRecordingMonitor() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            audioRecordingCallback?.let { cb ->
+                runCatching { audioManager?.unregisterAudioRecordingCallback(cb) }
+            }
+        }
+        audioRecordingCallback = null
+        externalRecordingBusy = false
+    }
+
+    private fun cancelPendingWakeRestart() {
+        pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRestartRunnable = null
+    }
+
+    private fun scheduleWakeRestart(delayMs: Long, forceFreshRecognizer: Boolean) {
+        cancelPendingWakeRestart()
+        val runnable = Runnable {
+            pendingRestartRunnable = null
+            if (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value || _isListening.value) {
+                return@Runnable
+            }
+            if (isBackgroundEngine && AurelMicCoordinator.isForegroundBusy()) {
+                return@Runnable
+            }
+            if (!hasRecordAudioPermission()) {
+                wakeWordModeActive = false
+                _isWakeWordListening.value = false
+                return@Runnable
+            }
+            if (isAudioSubsystemBusyForWakeLoop()) {
+                // Mic in use by a phone call or external app (e.g. WhatsApp/Camera): yield gracefully!
+                scheduleWakeRestart(delayMs = 4500L, forceFreshRecognizer = true)
+                return@Runnable
+            }
+            startRecognizerInternal(isWakeLoop = true, forceFreshRecognizer = forceFreshRecognizer)
+        }
+        pendingRestartRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(180L))
+    }
+
+    private fun stopListeningInternal(destroyRecognizer: Boolean) {
+        micSessionGen++
+        isSelfRecognizerActive = false
         try {
-            speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
+            if (destroyRecognizer) {
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+            }
         } catch (_: Exception) {
+            if (destroyRecognizer) speechRecognizer = null
         } finally {
-            speechRecognizer = null
             _isListening.value = false
             _audioLevel.value = 0f
         }
     }
 
-    private fun startRecognizerInternal(isWakeLoop: Boolean) {
-        stopListeningInternal()
-
-        val recognizer = try {
-            SpeechRecognizer.createSpeechRecognizer(appContext)
-        } catch (e: Exception) {
-            _voiceError.value = "Impossibile avviare il microfono: ${e.localizedMessage}"
+    private fun startRecognizerInternal(isWakeLoop: Boolean, forceFreshRecognizer: Boolean) {
+        if (!hasRecordAudioPermission()) {
+            _voiceError.value = "Permesso microfono necessario."
+            wakeWordModeActive = false
+            _isWakeWordListening.value = false
             return
         }
 
+        if (forceFreshRecognizer && speechRecognizer != null) {
+            stopListeningInternal(destroyRecognizer = true)
+            val expectedGen = micSessionGen
+            // Never destroy() and createSpeechRecognizer() in the exact same frame on Android binder
+            mainHandler.postDelayed({
+                if (micSessionGen != expectedGen) return@postDelayed
+                if (isWakeLoop && (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value)) return@postDelayed
+                startRecognizerInternal(isWakeLoop = isWakeLoop, forceFreshRecognizer = false)
+            }, 220L)
+            return
+        }
+
+        val recognizer = speechRecognizer ?: try {
+            SpeechRecognizer.createSpeechRecognizer(appContext).also { created ->
+                attachListener(created, isWakeLoop)
+            }
+        } catch (e: Exception) {
+            _voiceError.value = "Impossibile avviare il microfono: ${e.localizedMessage}"
+            if (isWakeLoop && wakeWordModeActive) {
+                consecutiveWakeErrors++
+                scheduleWakeRestart(delayMs = 4000L, forceFreshRecognizer = true)
+            }
+            return
+        }
+
+        if (speechRecognizer === recognizer) {
+            attachListener(recognizer, isWakeLoop)
+        }
         speechRecognizer = recognizer
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "it-IT")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "it-IT")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !isWakeLoop)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (isWakeLoop) 5 else 1)
+            if (isWakeLoop) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            }
+        }
+
+        isSelfRecognizerActive = true
+        try {
+            recognizer.startListening(intent)
+        } catch (e: Exception) {
+            isSelfRecognizerActive = false
+            Log.w(TAG, "SpeechRecognizer startListening failed", e)
+            stopListeningInternal(destroyRecognizer = true)
+            if (isWakeLoop && wakeWordModeActive && !wakePausedByCoordinator) {
+                consecutiveWakeErrors++
+                scheduleWakeRestart(delayMs = 3500L, forceFreshRecognizer = true)
+            } else if (!isWakeLoop) {
+                _voiceError.value = "Microfono occupato da un'altra app. Riprovi tra un attimo."
+                if (!isBackgroundEngine) AurelMicCoordinator.onForegroundMicReleased()
+            }
+        }
+    }
+
+    private fun attachListener(recognizer: SpeechRecognizer, isWakeLoop: Boolean) {
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (!isWakeLoop) {
@@ -342,19 +626,52 @@ class AurelVoiceEngine(context: Context) {
             }
 
             override fun onError(error: Int) {
+                isSelfRecognizerActive = false
                 _isListening.value = false
                 _audioLevel.value = 0f
-                if (isWakeLoop && wakeWordModeActive && !_isSpeaking.value) {
-                    val delayMs = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 550L else 220L
-                    mainHandler.postDelayed({
-                        if (wakeWordModeActive) startRecognizerInternal(isWakeLoop = true)
-                    }, delayMs)
-                } else if (!isWakeLoop) {
+
+                if (isWakeLoop) {
+                    if (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value) return
+                    when (error) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                            wakeWordModeActive = false
+                            _isWakeWordListening.value = false
+                            stopListeningInternal(destroyRecognizer = true)
+                            onWakeAutoPausedCallback?.invoke("Permesso microfono o lingua it-IT non disponibile.")
+                        }
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            consecutiveWakeErrors = 0
+                            // Calm interval (1100ms) prevents CPU/audio lockups & endless chimes
+                            scheduleWakeRestart(delayMs = 1100L, forceFreshRecognizer = false)
+                        }
+                        else -> {
+                            // Hard/busy error: tear down recognizer cleanly & back off exponentially
+                            stopListeningInternal(destroyRecognizer = true)
+                            consecutiveWakeErrors++
+                            if (consecutiveWakeErrors >= 5) {
+                                wakeWordModeActive = false
+                                _isWakeWordListening.value = false
+                                onWakeAutoPausedCallback?.invoke("Microfono occupato o servizio vocale in pausa per proteggere il telefono.")
+                            } else {
+                                val backoffMs = (2_500L shl (consecutiveWakeErrors - 1)).coerceAtMost(20_000L)
+                                scheduleWakeRestart(delayMs = backoffMs, forceFreshRecognizer = true)
+                            }
+                        }
+                    }
+                } else {
+                    stopListeningInternal(destroyRecognizer = true)
+                    if (!isBackgroundEngine && !_isSpeaking.value) {
+                        AurelMicCoordinator.onForegroundMicReleased()
+                    }
                     val msg = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Errore acquisizione audio microfono."
                         SpeechRecognizer.ERROR_NO_MATCH -> "Non ho compreso chiaramente. Riprova, signore."
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Nessun comando vocale rilevato."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Permesso microfono necessario."
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Microfono momentaneamente occupato, riprovi tra un secondo."
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "Connessione assente per il riconoscimento vocale."
                         else -> null
@@ -364,8 +681,11 @@ class AurelVoiceEngine(context: Context) {
             }
 
             override fun onResults(results: Bundle?) {
+                isSelfRecognizerActive = false
                 _isListening.value = false
                 _audioLevel.value = 0f
+                consecutiveWakeErrors = 0
+
                 val matches = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     .orEmpty()
@@ -376,16 +696,18 @@ class AurelVoiceEngine(context: Context) {
                     if (wakeMatch != null) {
                         wakeWordModeActive = false
                         _isWakeWordListening.value = false
+                        stopListeningInternal(destroyRecognizer = true)
                         onWakeWordCommandHeard?.invoke(wakeMatch.inlineCommand)
-                    } else if (wakeWordModeActive && !_isSpeaking.value) {
-                        mainHandler.postDelayed({
-                            if (wakeWordModeActive) startRecognizerInternal(isWakeLoop = true)
-                        }, 180L)
+                    } else if (wakeWordModeActive && !wakePausedByCoordinator && !_isSpeaking.value) {
+                        scheduleWakeRestart(delayMs = 950L, forceFreshRecognizer = false)
                     }
                 } else {
                     _partialTranscript.value = text
+                    stopListeningInternal(destroyRecognizer = true)
                     if (text.isNotBlank()) {
                         onFinalTranscript?.invoke(text)
+                    } else if (!isBackgroundEngine && !_isSpeaking.value) {
+                        AurelMicCoordinator.onForegroundMicReleased()
                     }
                 }
             }
@@ -404,19 +726,13 @@ class AurelVoiceEngine(context: Context) {
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "it-IT")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "it-IT")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (isWakeLoop) 5 else 1)
-        }
-        recognizer.startListening(intent)
     }
 
     fun release() {
+        unregisterRecordingMonitor()
+        cancelPendingWakeRestart()
         stopListening()
+        AurelMicCoordinator.unregister(this, isBackgroundEngine)
         tts?.stop()
         tts?.shutdown()
         tts = null

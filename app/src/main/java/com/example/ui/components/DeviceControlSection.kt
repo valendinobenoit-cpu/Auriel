@@ -72,10 +72,8 @@ fun DeviceControlAndBackgroundSection(
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            onToggleBackground(true, wakeWordEnabled)
-        }
+    ) { _ ->
+        onToggleBackground(true, capabilities.microphoneGranted && wakeWordEnabled)
         onRefreshCapabilities()
     }
 
@@ -88,9 +86,7 @@ fun DeviceControlAndBackgroundSection(
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            onToggleBackground(true, true)
-        }
+        onToggleBackground(true, granted)
         onRefreshCapabilities()
     }
 
@@ -113,7 +109,7 @@ fun DeviceControlAndBackgroundSection(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Permette ad AUREL di rispondere da notifica, Impostazioni Rapide (Tile), pulsante Assistente o parola \"Aurel\" anche quando l'app è chiusa, e di eseguire comandi reali sul telefono.",
+            text = "Permette ad AUREL di rispondere da notifica, Impostazioni Rapide (Tile), pulsante Assistente o parola \"Aurel\" / \"Jarvis\" anche quando l'app è chiusa, senza bloccare chiamate o microfono.",
             style = MaterialTheme.typography.bodyMedium,
             color = BrushedSilver
         )
@@ -152,8 +148,8 @@ fun DeviceControlAndBackgroundSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Ascolto continuo \"Aurel\" in background", style = MaterialTheme.typography.bodyLarge, color = PureWhite)
-                    Text("Richiede microfono attivo in primo piano", style = MaterialTheme.typography.bodySmall, color = BrushedSilver)
+                    Text("Ascolto \"Aurel / Jarvis\" in background", style = MaterialTheme.typography.bodyLarge, color = PureWhite)
+                    Text("Cede automaticamente il microfono durante chiamate o altre app", style = MaterialTheme.typography.bodySmall, color = BrushedSilver)
                 }
                 Switch(
                     checked = wakeWordEnabled,

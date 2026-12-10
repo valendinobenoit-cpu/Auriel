@@ -2,7 +2,6 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.AiRoutingMode
 import com.example.ai.ButlerAiRepository
 import com.example.ai.FreeLlmApiClient
 import com.example.ai.FreeLlmConfig
@@ -158,7 +157,6 @@ class FreeLlmEndToEndIntegrationTest {
             FreeLlmConfig(
                 baseUrl = baseUrl,
                 modelId = "auto",
-                routingMode = AiRoutingMode.FREELMMAPI_ONLY,
                 lastDiscoveredModels = discovery.getOrThrow().second,
                 lastConnectionOk = true
             )
@@ -285,9 +283,8 @@ class FreeLlmEndToEndIntegrationTest {
         assertTrue(repairedAsk.isSuccess)
         assertEquals("Risposta riparata in JSON valido.", repairedAsk.getOrThrow().spokenReply)
 
-        // Verify ALL requests went exclusively to FreeLLMAPI (zero Firebase AI calls)
+        // Verify ALL requests went exclusively to FreeLLMAPI
         val telemetry = unifiedAi.telemetry.value
-        assertEquals(0, telemetry.firebaseAiRequests)
         assertEquals(11, telemetry.freeLlmRequests)
         assertTrue(telemetry.lastProviderLabel.contains("FreeLLMAPI"))
         assertTrue(capturedRequests.size >= 12)

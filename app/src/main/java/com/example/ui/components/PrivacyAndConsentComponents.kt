@@ -289,8 +289,8 @@ fun PrivacyPolicyDialog(
                     body = "L'app non utilizza WebView con cookie di profilazione di terze parti. I servizi esterni (Open-Meteo, RSS ANSA/BBC, BCE Frankfurter, CoinGecko, anteprime Wikipedia/Wikimedia ed eventuali collegamenti esterni YouTube o siti terzi) restano bloccati fino al consenso esplicito tramite il banner dedicato (Accetta / Rifiuta / Personalizza)."
                 )
                 PolicySection(
-                    heading = "6. Intelligenza Artificiale (Firebase AI Logic & FreeLLMAPI)",
-                    body = "Quando l'utente invia un comando vocale o testuale, il testo della richiesta viene elaborato dal provider FreeLLMAPI scelto dall'utente oppure, in fallback di sicurezza, da Gemini tramite Firebase AI Logic protetto da App Check."
+                    heading = "6. Intelligenza Artificiale (Solo FreeLLMAPI)",
+                    body = "Quando l'utente invia un comando vocale o testuale, la richiesta viene elaborata esclusivamente tramite FreeLLMAPI (con i 49 provider precompilati o l'eventuale gateway locale :3001). Firebase AI Logic e App Check non sono utilizzati dall'app."
                 )
                 PolicySection(
                     heading = "7. Diritti dell'Interessato (Artt. 15–22 GDPR)",

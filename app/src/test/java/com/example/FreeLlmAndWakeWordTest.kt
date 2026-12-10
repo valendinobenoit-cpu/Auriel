@@ -2,7 +2,6 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.AiRoutingMode
 import com.example.ai.FreeLlmApiClient
 import com.example.ai.FreeLlmConfig
 import com.example.ai.IntegrationsPreferencesStore
@@ -23,10 +22,22 @@ import org.robolectric.annotation.Config
 class FreeLlmAndWakeWordTest {
 
     @Test
-    fun `wake word parser activates on standalone Aurel and phonetic variants`() {
+    fun `wake word parser activates on standalone Aurel Jarvis and phonetic variants`() {
         val pureAurel = WakeWordParser.extractCommandAfterWakeWord("Aurel")
         assertNotNull(pureAurel)
         assertNull(pureAurel?.inlineCommand)
+
+        val pureJarvis = WakeWordParser.extractCommandAfterWakeWord("Jarvis")
+        assertNotNull(pureJarvis)
+        assertNull(pureJarvis?.inlineCommand)
+
+        val jarvisCmd = WakeWordParser.extractCommandAfterWakeWord("Ehi Jarvis accendi la torcia")
+        assertNotNull(jarvisCmd)
+        assertEquals("accendi la torcia", jarvisCmd?.inlineCommand)
+
+        val ariel = WakeWordParser.extractCommandAfterWakeWord("Ariel")
+        assertNotNull(ariel)
+        assertNull(ariel?.inlineCommand)
 
         val auriel = WakeWordParser.extractCommandAfterWakeWord("Ehi Auriel")
         assertNotNull(auriel)
@@ -99,7 +110,6 @@ class FreeLlmAndWakeWordTest {
                 baseUrl = "https://example.freellm.local/v1",
                 apiKey = "test-token",
                 modelId = "auto",
-                routingMode = AiRoutingMode.FREELMMAPI_ONLY,
                 lastDiscoveredModels = listOf("auto", "llama-3.3-70b-versatile"),
                 lastConnectionOk = true
             )
@@ -113,8 +123,8 @@ class FreeLlmAndWakeWordTest {
         val loadedBg = store.backgroundControlConfig.first()
 
         assertEquals("https://example.freellm.local/v1", loadedAi.baseUrl)
-        assertEquals(AiRoutingMode.FREELMMAPI_ONLY, loadedAi.routingMode)
         assertTrue(loadedAi.isFreeLlmConfigured)
+        assertEquals(49, loadedAi.inAppProviders.size)
         assertTrue(loadedBg.alwaysOnEnabled)
         assertTrue(loadedBg.wakeWordEnabled)
     }
@@ -176,22 +186,25 @@ class FreeLlmAndWakeWordTest {
     }
 
     @Test
-    fun `unified ai returns clear italian FreeLLMAPI guidance when FirebaseApp is uninitialized`() = runTest {
-        com.google.firebase.FirebaseApp.clearInstancesForTest()
-        val engine = com.example.ai.UnifiedAiEngine()
-        assertEquals("FreeLLMAPI da configurare", engine.telemetry.value.lastProviderLabel)
+    fun `unified ai precompiles all 49 FreeLLMAPI providers by default with zero Firebase`() = runTest {
+        val defaultCfg = FreeLlmConfig()
+        assertEquals(49, defaultCfg.inAppProviders.size)
+        assertTrue(defaultCfg.isFreeLlmConfigured)
+        assertTrue(defaultCfg.readyInAppProviders.isNotEmpty())
 
+        val engine = com.example.ai.UnifiedAiEngine()
+        assertTrue(engine.telemetry.value.lastProviderLabel.contains("FreeLLMAPI"))
+
+        // When all providers are explicitly cleared and offline, returns clean Italian FreeLLMAPI error without Firebase
+        engine.updateConfig(FreeLlmConfig(baseUrl = "", apiKey = "", inAppProviders = emptyList()))
         val res = engine.generateStructuredJson(
             systemPrompt = "Test",
-            userPrompt = "Ciao",
-            firebaseSchema = com.google.firebase.ai.type.Schema.obj(
-                properties = mapOf("spokenReply" to com.google.firebase.ai.type.Schema.string())
-            )
+            userPrompt = "Ciao"
         )
         assertTrue(res.isFailure)
         val msg = res.exceptionOrNull()?.message.orEmpty()
-        assertTrue("Expected Italian FreeLLMAPI prompt, got: $msg", msg.contains("FreeLLMAPI"))
-        assertTrue("Must never leak raw FirebaseApp error, got: $msg", !msg.contains("FirebaseApp"))
+        assertTrue("Expected Italian FreeLLMAPI message, got: $msg", msg.contains("FreeLLMAPI"))
+        assertTrue("Must never reference Firebase, got: $msg", !msg.contains("Firebase", ignoreCase = true))
     }
 
     @Test
@@ -224,7 +237,6 @@ class FreeLlmAndWakeWordTest {
         )
         store.saveFreeLlmConfig(
             FreeLlmConfig(
-                routingMode = AiRoutingMode.FREELMMAPI_THEN_FIREBASE,
                 inAppProviders = providers
             )
         )
@@ -258,7 +270,6 @@ class FreeLlmAndWakeWordTest {
 
     @Test
     fun `unified ai in-app router automatically rotates from HTTP 429 provider to backup provider`() = runTest {
-        com.google.firebase.FirebaseApp.clearInstancesForTest()
         val primaryServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         val backupServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         var primaryHits = 0
@@ -291,7 +302,6 @@ class FreeLlmAndWakeWordTest {
             val engine = com.example.ai.UnifiedAiEngine()
             engine.updateConfig(
                 FreeLlmConfig(
-                    routingMode = AiRoutingMode.FREELMMAPI_THEN_FIREBASE,
                     inAppProviders = listOf(
                         com.example.ai.InAppFreeLlmProvider(
                             id = "groq_1",
@@ -320,16 +330,13 @@ class FreeLlmAndWakeWordTest {
             val res = engine.generateStructuredJson(
                 systemPrompt = "Rispondi in JSON",
                 userPrompt = "Ciao",
-                firebaseSchema = com.google.firebase.ai.type.Schema.obj(
-                    properties = mapOf("spokenReply" to com.google.firebase.ai.type.Schema.string())
-                )
+                jsonExampleHint = """{"spokenReply":"..."}"""
             )
             assertTrue("Expected rotation to succeed, got: ${res.exceptionOrNull()}", res.isSuccess)
             assertTrue(res.getOrThrow().contains("Risposta dal provider di backup in app."))
             assertEquals(1, primaryHits)
             assertEquals(1, backupHits)
             assertEquals(1, engine.telemetry.value.freeLlmRequests)
-            assertEquals(0, engine.telemetry.value.firebaseAiRequests)
             assertTrue(engine.telemetry.value.lastProviderLabel.contains("Cerebras"))
         } finally {
             primaryServer.stop(0)

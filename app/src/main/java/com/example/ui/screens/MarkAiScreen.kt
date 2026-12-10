@@ -86,7 +86,7 @@ enum class MarkSection(val label: String) {
     CRM("CRM & Offerte"),
     OUTREACH("Outreach GDPR"),
     LOGS("Agenti & Memoria"),
-    CONNECTORS("FreeLLMAPI & Connettori")
+    CONNECTORS("FreeLLMAPI (49 AI)")
 }
 
 @Composable

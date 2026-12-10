@@ -85,7 +85,6 @@ import com.example.model.SocialPlatform
 import com.example.network.LiveIntelRepository
 import com.example.network.MarkConnectorClient
 import com.example.network.MarkResearchNetworkClient
-import com.example.security.configureAppCheck
 import com.example.ui.components.AurelObsidianBackground
 import com.example.ui.screens.AurelCoreScreen
 import com.example.ui.screens.DashboardScreen
@@ -123,8 +122,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // CRITICAL: Configure Firebase App Check with launch Intent before any UI or ViewModels.
-        configureAppCheck(this, intent)
         handleWakeIntent(intent)
 
         enableEdgeToEdge()
@@ -322,10 +319,11 @@ private fun MainButlerShell(
         var startupDiscoveryTried = false
         sharedPrefsStore.freeLlmConfig.collect { cfg ->
             sharedUnifiedAi.updateConfig(cfg)
-            if (!startupDiscoveryTried &&
-                !cfg.isFreeLlmConfigured &&
-                cfg.routingMode != com.example.ai.AiRoutingMode.FIREBASE_ONLY
-            ) {
+            val hasDirectKeyOrServer = cfg.hasExternalServerConfigured ||
+                cfg.activeInAppProviders.any {
+                    it.apiKey.isNotBlank() || (it.baseUrl.startsWith("http://") && !it.id.startsWith("builtin_custom"))
+                }
+            if (!startupDiscoveryTried && !hasDirectKeyOrServer) {
                 startupDiscoveryTried = true
                 appScope.launch {
                     val discovered = sharedUnifiedAi.discoverFreeLlmServer(cfg.apiKey)
@@ -358,14 +356,15 @@ private fun MainButlerShell(
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         val currentProfile = (profileState as? StreamState.Success)?.data
-        if (isBackgroundActive && currentProfile?.wakeWordEnabled == true) {
+        if (bgControlConfig.alwaysOnEnabled && !isBackgroundActive) {
             val micOk = ContextCompat.checkSelfPermission(
                 context, Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            if (micOk) {
+            val wantWake = bgControlConfig.wakeWordEnabled && (currentProfile?.wakeWordEnabled != false) && micOk
+            if (wantWake) {
                 viewModel.voiceEngine.stopWakeWordListening()
-                com.example.background.AurelBackgroundService.startAlwaysOn(context, enableWakeWord = true)
             }
+            com.example.background.AurelBackgroundService.startAlwaysOn(context, enableWakeWord = wantWake)
         }
     }
 
@@ -392,7 +391,7 @@ private fun MainButlerShell(
             if (msg.contains("FreeLLMAPI", ignoreCase = true)) {
                 val res = snackbarHostState.showSnackbar(
                     message = msg,
-                    actionLabel = "Connetti",
+                    actionLabel = "Stato AI",
                     withDismissAction = true,
                     duration = SnackbarDuration.Long
                 )

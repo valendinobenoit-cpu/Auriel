@@ -22,7 +22,6 @@ import com.example.model.VideoProject
 import com.example.model.WorkDocument
 import com.example.model.WorkDocumentType
 import com.example.model.WorkOverviewReport
-import com.google.firebase.ai.type.Schema
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.util.Locale
@@ -33,41 +32,6 @@ private const val TAG = "AutonomousEmployee"
 class AutonomousEmployeeEngine(
     private val unifiedAi: UnifiedAiEngine
 ) {
-    private val planStepSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Titolo breve dell'azione"),
-            "detail" to Schema.string(description = "Cosa fare operativamente"),
-            "requiresApproval" to Schema.boolean(description = "true SOLO per pagamenti, contratti, invii vincolanti, cancellazioni irreversibili o pubblicazione social ufficiale"),
-            "riskCategory" to Schema.enumeration(
-                values = listOf("NONE", "PAYMENT", "CONTRACT", "BINDING_EMAIL", "IRREVERSIBLE_DELETE", "SENSITIVE_SHARE", "SOCIAL_PUBLISH"),
-                description = "Categoria rischio se requiresApproval è true"
-            )
-        )
-    )
-
-    private val planSchema = Schema.obj(
-        properties = mapOf(
-            "category" to Schema.string(description = "Area operativa (es. VIAGGI, LAVORO, COMMERCIALE, VIDEO_SOCIAL, AMMINISTRAZIONE)"),
-            "steps" to Schema.array(items = planStepSchema, description = "Da 3 a 6 passaggi ordinati e concreti"),
-            "initialSummary" to Schema.string(description = "Sintesi chiara e naturale per l'utente")
-        )
-    )
-
-    private val stepExecutionSchema = Schema.obj(
-        properties = mapOf(
-            "deliverable" to Schema.string(description = "Risultato operativo reale prodotto in italiano per questo passaggio (es. bozza email, itinerario, analisi, lista attività)")
-        )
-    )
-
-    private val socialPostSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Titolo o angolo editoriale del contenuto"),
-            "caption" to Schema.string(description = "Copy persuasivo, naturale e adattato alla piattaforma"),
-            "hashtags" to Schema.string(description = "5-8 hashtag pertinenti separati da spazio"),
-            "scheduledLabel" to Schema.string(description = "Fascia oraria suggerita (es. 'Domani 18:30')")
-        )
-    )
-
     suspend fun planGoal(
         userId: String,
         goal: String,
@@ -90,7 +54,6 @@ class AutonomousEmployeeEngine(
             val res = unifiedAi.generateStructuredJson(
                 systemPrompt = "Sei il Decision & Planning Agent autonomo di AURIEL. Pianifica con precisione pratica e rispetto assoluto dell'approvazione umana per azioni critiche.",
                 userPrompt = prompt,
-                firebaseSchema = planSchema,
                 maxOutputTokens = 3072,
                 jsonExampleHint = """{"category":"LAVORO","initialSummary":"...","steps":[{"title":"...","detail":"...","requiresApproval":false,"riskCategory":"NONE"}]}"""
             ).getOrElse { return Result.failure(it) }
@@ -168,7 +131,6 @@ class AutonomousEmployeeEngine(
         val res = unifiedAi.generateStructuredJson(
             systemPrompt = "Sei il modulo operativo di AURIEL. Produci output pratici, concreti e pronti all'uso.",
             userPrompt = prompt,
-            firebaseSchema = stepExecutionSchema,
             maxOutputTokens = 2048,
             jsonExampleHint = """{"deliverable":"..."}"""
         )
@@ -199,7 +161,6 @@ class AutonomousEmployeeEngine(
             val raw = unifiedAi.generateStructuredJson(
                 systemPrompt = "Sei il Social Media Manager di AURIEL. Scrivi copy autentici, mai banali o ripetitivi.",
                 userPrompt = prompt,
-                firebaseSchema = socialPostSchema,
                 maxOutputTokens = 2048,
                 jsonExampleHint = """{"title":"...","caption":"...","hashtags":"#ai #business","scheduledLabel":"Domani 18:30"}"""
             ).getOrElse { return Result.failure(it) }

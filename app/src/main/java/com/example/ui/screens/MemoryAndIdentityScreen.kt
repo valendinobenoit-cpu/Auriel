@@ -76,7 +76,7 @@ fun MemoryAndIdentityScreen(
     memories: List<ButlerMemory>,
     isOnline: Boolean,
     speechSupported: Boolean,
-    activeAiProvider: String = "Firebase AI Logic",
+    activeAiProvider: String = "FreeLLMAPI (49 AI)",
     onOpenFreeLlmConfig: () -> Unit = {},
     onUpdateProfile: (
         honorific: String,
@@ -220,7 +220,7 @@ fun MemoryAndIdentityScreen(
 
                     IdentityRow("Numero Identificativo Univoco", profile?.butlerId?.ifBlank { "In assegnazione..." } ?: "In assegnazione...")
                     IdentityRow("Tipologia ID", "Identificativo assistente digitale (non numero telefonico)")
-                    IdentityRow("Motore AI Attivo", "$activeAiProvider (FreeLLMAPI / Firebase AI Logic)")
+                    IdentityRow("Motore AI Attivo", "$activeAiProvider • 49 AI precompilate")
                     IdentityRow("Stato Sistema", if (speechSupported) "Operativo • Riconoscimento Vocale Attivo" else "Operativo • Voce testuale")
                     IdentityRow("Lingua Principale", "Italiano (it-IT)")
                     IdentityRow("Voce Selezionata", "${voiceGender.labelIt} (${voiceGender.descriptionIt})")
@@ -229,7 +229,7 @@ fun MemoryAndIdentityScreen(
                         onClick = onOpenFreeLlmConfig,
                         modifier = Modifier.testTag("open_freellmapi_config_button")
                     ) {
-                        Text("Configura FreeLLMAPI", color = IceBlue)
+                        Text("Stato 49 AI FreeLLMAPI", color = IceBlue)
                     }
                 }
             }
@@ -299,7 +299,7 @@ fun MemoryAndIdentityScreen(
                         Text("Connessioni & Integrazioni", style = MaterialTheme.typography.titleMedium, color = PureWhite)
                     }
                     Spacer(Modifier.height(8.dp))
-                    IdentityRow("Router AI (FreeLLMAPI & Firebase)", activeAiProvider)
+                    IdentityRow("Motore AI (Solo FreeLLMAPI)", activeAiProvider)
                     IdentityRow("Meteo in tempo reale", "Collegato (Open-Meteo API)")
                     IdentityRow("Notizie & Fonti", "Collegato (ANSA & BBC RSS)")
                     IdentityRow("Mercati & Valute", "Collegato (BCE Frankfurter & CoinGecko)")
@@ -308,7 +308,7 @@ fun MemoryAndIdentityScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onOpenFreeLlmConfig) {
-                            Text("Configura FreeLLMAPI", color = IceBlue)
+                            Text("Stato 49 AI FreeLLMAPI", color = IceBlue)
                         }
                         OutlinedButton(
                             onClick = {
