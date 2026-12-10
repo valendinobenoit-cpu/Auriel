@@ -5,17 +5,29 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.UnifiedAiEngine
+import com.example.background.AurelNotificationListenerService
+import com.example.control.DeviceControlManager
+import com.example.data.ButlerRepository
 import com.example.data.EmployeeRepository
+import com.example.data.MarkCrmRepository
 import com.example.employee.AutonomousEmployeeEngine
+import com.example.employee.AutopilotEngine
 import com.example.employee.DocumentAndMediaEngine
+import com.example.employee.PresentationStudioEngine
+import com.example.employee.SafFolderOrganizer
 import com.example.model.AgendaItem
 import com.example.model.ApprovalDecisionStatus
 import com.example.model.ApprovalRiskCategory
 import com.example.model.AutonomousTask
 import com.example.model.AutonomousTaskStatus
+import com.example.model.CapturedInboxItem
 import com.example.model.DeviceCalendarEvent
 import com.example.model.EmployeeAuditEntry
+import com.example.model.FolderOrganizationSummary
+import com.example.model.GeneratedStudioArtifact
+import com.example.model.InboxChannel
 import com.example.model.MarkCompanyLead
 import com.example.model.MarkDealOffer
 import com.example.model.PendingApproval
@@ -28,6 +40,7 @@ import com.example.model.VideoProject
 import com.example.model.VideoTargetFormat
 import com.example.model.WorkDocument
 import com.example.model.WorkOverviewReport
+import com.example.network.LiveIntelRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -86,6 +99,9 @@ class EmployeeViewModel(
     val auditLogsState: StateFlow<StreamState<List<EmployeeAuditEntry>>> =
         repository.observeAuditLogs(currentUserId).toStream("Errore registro audit")
 
+    val inboxItemsState: StateFlow<StreamState<List<CapturedInboxItem>>> =
+        repository.observeInboxItems(currentUserId).toStream("Errore posta e messaggi")
+
     private val _isRunningAutonomous = MutableStateFlow(false)
     val isRunningAutonomous: StateFlow<Boolean> = _isRunningAutonomous.asStateFlow()
 
@@ -95,8 +111,20 @@ class EmployeeViewModel(
     private val _isProcessingVideo = MutableStateFlow(false)
     val isProcessingVideo: StateFlow<Boolean> = _isProcessingVideo.asStateFlow()
 
+    private val _isOrganizingFolder = MutableStateFlow(false)
+    val isOrganizingFolder: StateFlow<Boolean> = _isOrganizingFolder.asStateFlow()
+
+    private val _isCreatingStudioArtifact = MutableStateFlow(false)
+    val isCreatingStudioArtifact: StateFlow<Boolean> = _isCreatingStudioArtifact.asStateFlow()
+
     private val _selectedVideoMeta = MutableStateFlow<VideoMetadataInfo?>(null)
     val selectedVideoMeta: StateFlow<VideoMetadataInfo?> = _selectedVideoMeta.asStateFlow()
+
+    private val _lastFolderSummary = MutableStateFlow<FolderOrganizationSummary?>(null)
+    val lastFolderSummary: StateFlow<FolderOrganizationSummary?> = _lastFolderSummary.asStateFlow()
+
+    private val _generatedArtifacts = MutableStateFlow<List<GeneratedStudioArtifact>>(emptyList())
+    val generatedArtifacts: StateFlow<List<GeneratedStudioArtifact>> = _generatedArtifacts.asStateFlow()
 
     private val _employeeBanner = MutableStateFlow<String?>(null)
     val employeeBanner: StateFlow<String?> = _employeeBanner.asStateFlow()
@@ -486,5 +514,226 @@ class EmployeeViewModel(
         val videos = (videoProjectsState.value as? StreamState.Success)?.data.orEmpty()
         val social = (socialPostsState.value as? StreamState.Success)?.data.orEmpty()
         return engine.buildOverviewReport(tasks, approvals, leads, deals, docs, videos, social)
+    }
+
+    fun replyToInboxItem(context: Context, item: CapturedInboxItem, replyText: String) {
+        val cleanReply = replyText.trim()
+        if (cleanReply.isEmpty()) return
+        viewModelScope.launch {
+            val sentDirect = if (item.replyKey.isNotBlank() &&
+                AurelNotificationListenerService.hasLiveReplyAction(item.replyKey)
+            ) {
+                AurelNotificationListenerService.sendDirectReply(context, item.replyKey, cleanReply)
+            } else {
+                false
+            }
+
+            if (sentDirect) {
+                repository.markInboxReplied(currentUserId, item.id)
+                repository.logAudit(
+                    userId = currentUserId,
+                    actor = "AURIEL",
+                    actionName = "Risposta diretta (${item.sourceApp})",
+                    detail = "A ${item.sender}: ${cleanReply.take(120)}",
+                    reversible = false
+                )
+                _employeeBanner.value = "Risposta inviata tramite ${item.sourceApp} a ${item.sender}."
+            } else {
+                val res = when {
+                    item.channel == InboxChannel.EMAIL.name -> DeviceControlManager.composeEmail(
+                        context = context,
+                        target = item.sender,
+                        subject = "Re: ${item.title}",
+                        body = cleanReply
+                    )
+                    item.packageName.contains("whatsapp", ignoreCase = true) -> DeviceControlManager.composeWhatsApp(
+                        context = context,
+                        target = item.sender,
+                        body = cleanReply
+                    )
+                    else -> DeviceControlManager.composeSms(
+                        context = context,
+                        target = item.sender,
+                        body = cleanReply
+                    )
+                }
+                if (res.succeeded) {
+                    repository.markInboxReplied(currentUserId, item.id)
+                    repository.logAudit(
+                        userId = currentUserId,
+                        actor = "AURIEL",
+                        actionName = "Risposta aperta in ${item.sourceApp}",
+                        detail = "A ${item.sender}: ${cleanReply.take(120)}",
+                        reversible = true
+                    )
+                }
+                _employeeBanner.value = res.feedbackIt
+            }
+        }
+    }
+
+    fun replyByTargetName(context: Context, targetName: String, replyText: String, channelHint: String?) {
+        val currentItems = (inboxItemsState.value as? StreamState.Success)?.data.orEmpty()
+        val matched = currentItems.firstOrNull { item ->
+            targetName.isNotBlank() && (
+                item.sender.contains(targetName, ignoreCase = true) ||
+                    item.title.contains(targetName, ignoreCase = true)
+                )
+        }
+        if (matched != null) {
+            replyToInboxItem(context, matched, replyText)
+        } else {
+            val synthetic = CapturedInboxItem(
+                id = "",
+                userId = currentUserId,
+                sourceApp = if (channelHint.equals("EMAIL", ignoreCase = true)) "Email" else "Messaggi",
+                packageName = if (channelHint.equals("EMAIL", ignoreCase = true)) "com.google.android.gm" else "com.whatsapp",
+                channel = if (channelHint.equals("EMAIL", ignoreCase = true)) InboxChannel.EMAIL.name else InboxChannel.MESSAGE.name,
+                sender = targetName,
+                title = "Messaggio da AUREL",
+                bodyPreview = ""
+            )
+            replyToInboxItem(context, synthetic, replyText)
+        }
+    }
+
+    fun markAllInboxRead() {
+        viewModelScope.launch {
+            repository.markAllInboxRead(currentUserId)
+            _employeeBanner.value = "Posta e messaggi segnati come letti."
+        }
+    }
+
+    fun deleteInboxItem(itemId: String) {
+        viewModelScope.launch {
+            repository.deleteInboxItem(currentUserId, itemId)
+        }
+    }
+
+    fun setAuthorizedFolderUri(context: Context, prefsStore: IntegrationsPreferencesStore, treeUri: Uri) {
+        SafFolderOrganizer.persistFolderPermission(context, treeUri)
+        viewModelScope.launch {
+            prefsStore.saveAutopilotAndFolderConfig(authorizedFolderUri = treeUri.toString())
+            organizeAuthorizedFolder(context, treeUri.toString())
+        }
+    }
+
+    fun organizeAuthorizedFolder(context: Context, treeUriString: String) {
+        if (treeUriString.isBlank()) {
+            _employeeBanner.value = "Selezioni prima una cartella da autorizzare."
+            return
+        }
+        viewModelScope.launch {
+            _isOrganizingFolder.value = true
+            val res = SafFolderOrganizer.analyzeAndOrganizeFolder(
+                context = context,
+                userId = currentUserId,
+                treeUri = Uri.parse(treeUriString),
+                unifiedAi = unifiedAi
+            )
+            _isOrganizingFolder.value = false
+            res.onSuccess { summary ->
+                _lastFolderSummary.value = summary
+                summary.analyzedDocuments.forEach { doc -> repository.saveDocument(doc) }
+                repository.logAudit(
+                    userId = currentUserId,
+                    actor = "AURIEL",
+                    actionName = "Analisi & Riordino Cartella",
+                    detail = summary.summaryIt,
+                    reversible = true
+                )
+                _employeeBanner.value = summary.summaryIt
+            }.onFailure { err ->
+                _employeeBanner.value = err.localizedMessage ?: "Impossibile riordinare la cartella."
+            }
+        }
+    }
+
+    fun createPresentation(context: Context, topic: String, contextSummary: String) {
+        val clean = topic.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _isCreatingStudioArtifact.value = true
+            val res = PresentationStudioEngine.createPresentation(context, clean, contextSummary, unifiedAi)
+            _isCreatingStudioArtifact.value = false
+            res.onSuccess { artifact ->
+                _generatedArtifacts.value = listOf(artifact) + _generatedArtifacts.value
+                repository.logAudit(
+                    userId = currentUserId,
+                    actor = "AURIEL",
+                    actionName = "Creazione PowerPoint (.pptx + .pdf)",
+                    detail = artifact.previewSummary,
+                    reversible = true
+                )
+                _employeeBanner.value = artifact.previewSummary
+            }.onFailure { err ->
+                _employeeBanner.value = err.localizedMessage ?: "Errore generazione presentazione."
+            }
+        }
+    }
+
+    fun createDocument(context: Context, topic: String, contextSummary: String) {
+        val clean = topic.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _isCreatingStudioArtifact.value = true
+            val res = PresentationStudioEngine.createWrittenDocument(context, clean, contextSummary, unifiedAi)
+            _isCreatingStudioArtifact.value = false
+            res.onSuccess { artifact ->
+                _generatedArtifacts.value = listOf(artifact) + _generatedArtifacts.value
+                repository.logAudit(
+                    userId = currentUserId,
+                    actor = "AURIEL",
+                    actionName = "Redazione Testo (.txt + .pdf)",
+                    detail = artifact.previewSummary,
+                    reversible = true
+                )
+                _employeeBanner.value = artifact.previewSummary
+            }.onFailure { err ->
+                _employeeBanner.value = err.localizedMessage ?: "Errore stesura documento."
+            }
+        }
+    }
+
+    fun openOrShareArtifact(context: Context, path: String, mimeType: String, title: String) {
+        val opened = PresentationStudioEngine.openOrShareFile(context, path, mimeType, title)
+        if (!opened) {
+            _employeeBanner.value = "Nessuna app disponibile sul dispositivo per aprire questo file."
+        }
+    }
+
+    fun runCorrelatedAutopilot(
+        context: Context,
+        butlerRepo: ButlerRepository,
+        markRepo: MarkCrmRepository,
+        liveIntel: LiveIntelRepository,
+        prefsStore: IntegrationsPreferencesStore
+    ) {
+        viewModelScope.launch {
+            _isRunningAutonomous.value = true
+            try {
+                val res = AutopilotEngine.runCorrelatedCycle(
+                    context = context,
+                    userId = currentUserId,
+                    butlerRepo = butlerRepo,
+                    employeeRepo = repository,
+                    markRepo = markRepo,
+                    liveIntel = liveIntel,
+                    prefsStore = prefsStore,
+                    unifiedAi = unifiedAi,
+                    forceFolderOrganization = true
+                )
+                res.onSuccess { report ->
+                    if (report.folderSummary != null) {
+                        _lastFolderSummary.value = report.folderSummary
+                    }
+                    _employeeBanner.value = report.spokenDigestIt
+                }.onFailure { err ->
+                    _employeeBanner.value = err.localizedMessage ?: "Errore esecuzione autopilota."
+                }
+            } finally {
+                _isRunningAutonomous.value = false
+            }
+        }
     }
 }

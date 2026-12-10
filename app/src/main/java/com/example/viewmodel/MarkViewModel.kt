@@ -586,35 +586,72 @@ class MarkViewModel(
 
     fun saveFreeLlmSettings(config: FreeLlmConfig) {
         viewModelScope.launch {
-            prefsStore.saveFreeLlmConfig(config)
-            unifiedAi.updateConfig(config)
-            _markBanner.value = "Configurazione FreeLLMAPI salvata."
+            val normalizedUrl = com.example.ai.FreeLlmApiClient.normalizeBaseV1Url(config.baseUrl)
+            val normalizedConfig = config.copy(
+                baseUrl = normalizedUrl,
+                apiKey = config.apiKey.trim(),
+                modelId = config.modelId.trim().ifBlank { "auto" }
+            )
+            prefsStore.saveFreeLlmConfig(normalizedConfig)
+            unifiedAi.updateConfig(normalizedConfig)
+            _markBanner.value = if (normalizedConfig.isFreeLlmConfigured) {
+                "FreeLLMAPI attivo su $normalizedUrl (tutte le analisi e risposte usano questo gateway)."
+            } else {
+                "Configurazione FreeLLMAPI salvata."
+            }
         }
     }
 
     fun testFreeLlmConnection(baseUrl: String, apiKey: String) {
         viewModelScope.launch {
-            _freeLlmTestStatus.value = "Verifica /v1/models in corso..."
-            val res = unifiedAi.testFreeLlmConnection(baseUrl, apiKey)
+            val normalizedUrl = com.example.ai.FreeLlmApiClient.normalizeBaseV1Url(baseUrl)
+            _freeLlmTestStatus.value = "Verifica $normalizedUrl/models in corso..."
+            val res = unifiedAi.testFreeLlmConnection(normalizedUrl, apiKey)
             res.onSuccess { models ->
                 val msg = if (models.isNotEmpty()) {
-                    "Connessione riuscita! Modelli trovati: ${models.take(5).joinToString(", ")}"
+                    "FreeLLMAPI connesso! Modelli pronti: ${models.take(5).joinToString(", ")}"
                 } else {
-                    "Endpoint raggiunto (/v1/models HTTP 200), nessun modello elencato."
+                    "Endpoint raggiunto ($normalizedUrl/models HTTP 200). Tutte le analisi useranno FreeLLMAPI."
                 }
                 _freeLlmTestStatus.value = msg
                 val curr = freeLlmConfig.value
                 val updated = curr.copy(
-                    baseUrl = baseUrl.trim(),
+                    baseUrl = normalizedUrl,
                     apiKey = apiKey.trim(),
-                    modelId = curr.modelId.takeIf { it != "auto" } ?: (models.firstOrNull() ?: "auto"),
+                    modelId = curr.modelId.takeIf { it.isNotBlank() } ?: (models.firstOrNull() ?: "auto"),
                     lastDiscoveredModels = models,
                     lastConnectionOk = true
                 )
                 prefsStore.saveFreeLlmConfig(updated)
                 unifiedAi.updateConfig(updated)
             }.onFailure { err ->
-                _freeLlmTestStatus.value = "Errore: ${err.localizedMessage ?: "Server non raggiungibile"}"
+                _freeLlmTestStatus.value = "Errore su $normalizedUrl: ${err.localizedMessage ?: "Server non raggiungibile"}"
+            }
+        }
+    }
+
+    fun autoDiscoverAndSaveFreeLlm(apiKey: String = "") {
+        viewModelScope.launch {
+            _freeLlmTestStatus.value = "Ricerca automatica FreeLLMAPI su Termux e Wi-Fi (:3001)..."
+            val res = unifiedAi.discoverFreeLlmServer(apiKey)
+            res.onSuccess { (foundUrl, models) ->
+                val curr = freeLlmConfig.value
+                val chosenModel = curr.modelId.takeIf { it.isNotBlank() && it != "auto" }
+                    ?: (models.firstOrNull() ?: "auto")
+                val updated = curr.copy(
+                    baseUrl = foundUrl,
+                    apiKey = apiKey.trim(),
+                    modelId = chosenModel,
+                    lastDiscoveredModels = models,
+                    lastConnectionOk = true
+                )
+                prefsStore.saveFreeLlmConfig(updated)
+                unifiedAi.updateConfig(updated)
+                val modelSummary = if (models.isNotEmpty()) models.take(4).joinToString(", ") else chosenModel
+                _freeLlmTestStatus.value = "Rilevato automaticamente FreeLLMAPI su $foundUrl ($modelSummary) e salvato!"
+                _markBanner.value = "FreeLLMAPI collegato automaticamente su $foundUrl."
+            }.onFailure { err ->
+                _freeLlmTestStatus.value = "Errore: ${err.localizedMessage ?: "Nessun FreeLLMAPI attivo trovato"}"
             }
         }
     }

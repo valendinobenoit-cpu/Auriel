@@ -64,11 +64,17 @@ import com.example.ai.UnifiedAiEngine
 import com.example.control.DeviceControlManager
 import com.example.data.ButlerRepository
 import com.example.data.DeviceCalendarReader
+import com.example.data.EmployeeRepository
+import com.example.data.MarkCrmRepository
 import com.example.data.local.AppDatabase
+import com.example.employee.AutopilotEngine
+import com.example.employee.PresentationStudioEngine
+import com.example.employee.SafFolderOrganizer
 import com.example.model.AgendaItemType
 import com.example.model.ButlerActionType
 import com.example.model.ButlerAiReply
 import com.example.model.ButlerCoreState
+import com.example.model.InboxChannel
 import com.example.model.MemoryCategory
 import com.example.model.PriorityLevel
 import com.example.model.VoiceGender
@@ -135,6 +141,8 @@ private fun AurelFloatingAssistantSheet(
 
     val db = remember { AppDatabase.getInstance(context.applicationContext) }
     val repository = remember { ButlerRepository(db) }
+    val employeeRepo = remember { EmployeeRepository(db) }
+    val markRepo = remember { MarkCrmRepository(db) }
     val liveIntel = remember { LiveIntelRepository() }
     val prefsStore = remember { IntegrationsPreferencesStore(context.applicationContext) }
     val unifiedAi = remember { UnifiedAiEngine() }
@@ -175,6 +183,7 @@ private fun AurelFloatingAssistantSheet(
             val memories = repository.observeMemories(OVERLAY_USER_ID).firstOrNull().orEmpty()
             val agenda = repository.observeAgendaItems(OVERLAY_USER_ID).firstOrNull().orEmpty()
             val history = repository.observeConversations(OVERLAY_USER_ID).firstOrNull().orEmpty()
+            val inboxItems = employeeRepo.observeInboxItems(OVERLAY_USER_ID).firstOrNull().orEmpty()
             val events = DeviceCalendarReader.readUpcomingEvents(context)
 
             val wJob = async { liveIntel.fetchWeather(profile?.cityName ?: "Milano", profile?.latitude ?: 45.4642, profile?.longitude ?: 9.19).getOrNull() }
@@ -190,7 +199,8 @@ private fun AurelFloatingAssistantSheet(
                 recentMessages = history,
                 weather = wJob.await(),
                 news = nJob.await(),
-                markets = mJob.await()
+                markets = mJob.await(),
+                inboxItems = inboxItems
             )
             isThinking = false
 
@@ -199,7 +209,16 @@ private fun AurelFloatingAssistantSheet(
                     isExecuting = true
                 }
                 val actionMsg = try {
-                    executeOverlayAction(context, repository, reply)
+                    executeOverlayAction(
+                        context = context,
+                        repository = repository,
+                        employeeRepo = employeeRepo,
+                        markRepo = markRepo,
+                        liveIntel = liveIntel,
+                        prefsStore = prefsStore,
+                        unifiedAi = unifiedAi,
+                        reply = reply
+                    )
                 } finally {
                     isExecuting = false
                 }
@@ -210,7 +229,7 @@ private fun AurelFloatingAssistantSheet(
                 }
                 statusText = finalReply
                 repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", finalReply)
-                voiceEngine.speak(finalReply)
+                voiceEngine.speak(finalReply, reply.voiceToneStyle)
             }.onFailure { err ->
                 statusText = err.localizedMessage ?: "Errore comunicazione con AUREL."
             }
@@ -375,6 +394,11 @@ private fun AurelFloatingAssistantSheet(
 private suspend fun executeOverlayAction(
     context: android.content.Context,
     repository: ButlerRepository,
+    employeeRepo: EmployeeRepository,
+    markRepo: MarkCrmRepository,
+    liveIntel: LiveIntelRepository,
+    prefsStore: IntegrationsPreferencesStore,
+    unifiedAi: UnifiedAiEngine,
     reply: ButlerAiReply
 ): String {
     val title = reply.actionTitle?.trim().orEmpty()
@@ -396,6 +420,63 @@ private suspend fun executeOverlayAction(
         ButlerActionType.SAVE_MEMORY -> if (title.isNotEmpty()) {
             repository.addMemory(OVERLAY_USER_ID, MemoryCategory.fromRaw(reply.actionCategory), title, "AUREL_CONSENTED")
             return ""
+        }
+        ButlerActionType.READ_INBOX -> {
+            employeeRepo.markAllInboxRead(OVERLAY_USER_ID)
+            return ""
+        }
+        ButlerActionType.REPLY_INBOX -> {
+            val body = reply.actionNotes?.trim().orEmpty()
+            if (title.isNotBlank() && body.isNotBlank()) {
+                val inbox = employeeRepo.observeInboxItems(OVERLAY_USER_ID).firstOrNull().orEmpty()
+                val matched = inbox.firstOrNull {
+                    it.sender.contains(title, ignoreCase = true) || it.title.contains(title, ignoreCase = true)
+                }
+                if (matched != null && AurelNotificationListenerService.sendDirectReply(context, matched.replyKey, body)) {
+                    employeeRepo.markInboxReplied(OVERLAY_USER_ID, matched.id)
+                    return "Risposta inviata a ${matched.sender}."
+                }
+                val res = if (reply.actionCategory.equals("EMAIL", ignoreCase = true) || matched?.channel == InboxChannel.EMAIL.name) {
+                    DeviceControlManager.composeEmail(context, title, "Re: ${matched?.title ?: "Messaggio"}", body)
+                } else {
+                    DeviceControlManager.composeWhatsApp(context, title, body)
+                }
+                return res.feedbackIt
+            }
+            return ""
+        }
+        ButlerActionType.ORGANIZE_FOLDER -> {
+            val folderUri = prefsStore.backgroundControlConfig.first().authorizedFolderUri
+            if (folderUri.isBlank()) return "Selezioni una cartella nella scheda Documenti."
+            return SafFolderOrganizer.analyzeAndOrganizeFolder(
+                context = context,
+                userId = OVERLAY_USER_ID,
+                treeUri = android.net.Uri.parse(folderUri),
+                unifiedAi = unifiedAi
+            ).getOrNull()?.summaryIt.orEmpty()
+        }
+        ButlerActionType.CREATE_PRESENTATION -> {
+            val topic = title.ifBlank { reply.actionNotes ?: "Presentazione AUREL" }
+            return PresentationStudioEngine.createPresentation(context, topic, "", unifiedAi)
+                .getOrNull()?.previewSummary.orEmpty()
+        }
+        ButlerActionType.CREATE_DOCUMENT -> {
+            val topic = title.ifBlank { reply.actionNotes ?: "Documento AUREL" }
+            return PresentationStudioEngine.createWrittenDocument(context, topic, "", unifiedAi)
+                .getOrNull()?.previewSummary.orEmpty()
+        }
+        ButlerActionType.RUN_AUTOPILOT -> {
+            return AutopilotEngine.runCorrelatedCycle(
+                context = context,
+                userId = OVERLAY_USER_ID,
+                butlerRepo = repository,
+                employeeRepo = employeeRepo,
+                markRepo = markRepo,
+                liveIntel = liveIntel,
+                prefsStore = prefsStore,
+                unifiedAi = unifiedAi,
+                forceFolderOrganization = true
+            ).getOrNull()?.spokenDigestIt.orEmpty()
         }
         else -> {
             val res = DeviceControlManager.executeAction(context, reply)

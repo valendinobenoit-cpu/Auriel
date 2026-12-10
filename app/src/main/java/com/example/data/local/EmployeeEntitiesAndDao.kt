@@ -9,6 +9,7 @@ import androidx.room.Query
 import com.example.model.ApprovalRiskCategory
 import com.example.model.AutonomousStep
 import com.example.model.AutonomousTask
+import com.example.model.CapturedInboxItem
 import com.example.model.EmployeeAuditEntry
 import com.example.model.PendingApproval
 import com.example.model.ProactiveSuggestion
@@ -263,6 +264,39 @@ data class EmployeeAuditLogEntity(
     )
 }
 
+@Entity(tableName = "captured_inbox_items")
+data class CapturedInboxItemEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val sourceApp: String,
+    val packageName: String,
+    val channel: String,
+    val sender: String,
+    val title: String,
+    val bodyPreview: String,
+    val canDirectReply: Boolean,
+    val replyKey: String,
+    val replied: Boolean,
+    val readByAurel: Boolean,
+    val receivedAtEpochMs: Long
+) {
+    fun toDomain(): CapturedInboxItem = CapturedInboxItem(
+        id = id,
+        userId = userId,
+        sourceApp = sourceApp,
+        packageName = packageName,
+        channel = channel,
+        sender = sender,
+        title = title,
+        bodyPreview = bodyPreview,
+        canDirectReply = canDirectReply,
+        replyKey = replyKey,
+        replied = replied,
+        readByAurel = readByAurel,
+        receivedAtEpochMs = receivedAtEpochMs
+    )
+}
+
 @Dao
 interface EmployeeLocalDao {
     @Query("SELECT * FROM autonomous_tasks WHERE userId = :userId ORDER BY updatedAtEpochMs DESC LIMIT 40")
@@ -327,4 +361,19 @@ interface EmployeeLocalDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(entry: EmployeeAuditLogEntity)
+
+    @Query("SELECT * FROM captured_inbox_items WHERE userId = :userId ORDER BY receivedAtEpochMs DESC LIMIT 80")
+    fun observeInboxItems(userId: String): Flow<List<CapturedInboxItemEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInboxItem(item: CapturedInboxItemEntity)
+
+    @Query("UPDATE captured_inbox_items SET readByAurel = 1 WHERE userId = :userId")
+    suspend fun markAllInboxRead(userId: String)
+
+    @Query("UPDATE captured_inbox_items SET replied = 1, readByAurel = 1 WHERE id = :id AND userId = :userId")
+    suspend fun markInboxReplied(userId: String, id: String)
+
+    @Query("DELETE FROM captured_inbox_items WHERE id = :id AND userId = :userId")
+    suspend fun deleteInboxItem(userId: String, id: String)
 }

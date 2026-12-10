@@ -26,9 +26,10 @@ import androidx.room.TypeConverters
         VideoProjectEntity::class,
         SocialPostEntity::class,
         ProactiveSuggestionEntity::class,
-        EmployeeAuditLogEntity::class
+        EmployeeAuditLogEntity::class,
+        CapturedInboxItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(AppDatabaseConverters::class)

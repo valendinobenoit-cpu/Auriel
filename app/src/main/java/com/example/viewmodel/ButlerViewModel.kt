@@ -27,6 +27,7 @@ import com.example.model.ButlerCoreState
 import com.example.model.ButlerMemory
 import com.example.model.ButlerProfile
 import com.example.model.ButlerVisualStage
+import com.example.model.CapturedInboxItem
 import com.example.model.ConversationMessage
 import com.example.model.DailyBriefingRecord
 import com.example.model.DeviceCalendarEvent
@@ -165,6 +166,12 @@ class ButlerViewModel(
     var onStartAutonomousGoal: ((String) -> Unit)? = null
     var onProactiveCheckRequested: (() -> Unit)? = null
     var onCreateSocialDraftRequested: ((String, String) -> Unit)? = null
+    var onReadInboxRequested: (() -> Unit)? = null
+    var onReplyInboxRequested: ((target: String, message: String, channelHint: String?) -> Unit)? = null
+    var onOrganizeFolderRequested: (() -> Unit)? = null
+    var onCreatePresentationRequested: ((topic: String) -> Unit)? = null
+    var onCreateDocumentRequested: ((topic: String) -> Unit)? = null
+    var onRunAutopilotRequested: (() -> Unit)? = null
 
     fun setExternalExecuting(running: Boolean) {
         _externalExecuting.value = running
@@ -513,7 +520,8 @@ class ButlerViewModel(
                 recentDocuments = employeeContextSnapshot.recentDocuments,
                 recentVideos = employeeContextSnapshot.recentVideos,
                 recentSocialPosts = employeeContextSnapshot.recentSocialPosts,
-                leadNamesSummary = employeeContextSnapshot.leadNamesSummary
+                leadNamesSummary = employeeContextSnapshot.leadNamesSummary,
+                inboxItems = employeeContextSnapshot.recentInbox
             )
 
             _isThinking.value = false
@@ -681,6 +689,30 @@ class ButlerViewModel(
                     val topic = title.ifBlank { reply.actionNotes ?: "Aggiornamento attività" }
                     onCreateSocialDraftRequested?.invoke(reply.actionCategory ?: "INSTAGRAM", topic)
                 }
+                ButlerActionType.READ_INBOX -> {
+                    onReadInboxRequested?.invoke()
+                }
+                ButlerActionType.REPLY_INBOX -> {
+                    val recipient = title
+                    val body = reply.actionNotes?.trim().orEmpty()
+                    if (recipient.isNotBlank() && body.isNotBlank()) {
+                        onReplyInboxRequested?.invoke(recipient, body, reply.actionCategory)
+                    }
+                }
+                ButlerActionType.ORGANIZE_FOLDER -> {
+                    onOrganizeFolderRequested?.invoke()
+                }
+                ButlerActionType.CREATE_PRESENTATION -> {
+                    val topic = title.ifBlank { reply.actionNotes ?: "Presentazione Aziendale" }
+                    onCreatePresentationRequested?.invoke(topic)
+                }
+                ButlerActionType.CREATE_DOCUMENT -> {
+                    val topic = title.ifBlank { reply.actionNotes ?: "Documento Operativo" }
+                    onCreateDocumentRequested?.invoke(topic)
+                }
+                ButlerActionType.RUN_AUTOPILOT -> {
+                    onRunAutopilotRequested?.invoke()
+                }
                 ButlerActionType.NONE -> {}
                 else -> {
                     val res = DeviceControlManager.executeAction(appContext, reply)
@@ -713,7 +745,8 @@ class ButlerViewModel(
                 deviceEvents = _deviceEvents.value,
                 weather = _weather.value,
                 news = _news.value,
-                markets = _markets.value
+                markets = _markets.value,
+                inboxItems = employeeContextSnapshot.recentInbox
             )
 
             _isGeneratingBriefing.value = false
@@ -939,5 +972,6 @@ data class EmployeeAiContextSnapshot(
     val recentDocuments: List<com.example.model.WorkDocument> = emptyList(),
     val recentVideos: List<com.example.model.VideoProject> = emptyList(),
     val recentSocialPosts: List<com.example.model.SocialPost> = emptyList(),
-    val leadNamesSummary: String = ""
+    val leadNamesSummary: String = "",
+    val recentInbox: List<com.example.model.CapturedInboxItem> = emptyList()
 )

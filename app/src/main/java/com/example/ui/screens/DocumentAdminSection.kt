@@ -118,8 +118,37 @@ fun LazyListScope.documentAdminListItems(
     documents: List<WorkDocument>,
     isAnalyzing: Boolean,
     onPickDocumentUri: (Uri) -> Unit,
-    onDeleteDocument: (String) -> Unit
+    onDeleteDocument: (String) -> Unit,
+    authorizedFolderUri: String = "",
+    autoOrganizeFolder: Boolean = false,
+    isOrganizingFolder: Boolean = false,
+    lastFolderSummary: com.example.model.FolderOrganizationSummary? = null,
+    isCreatingStudioArtifact: Boolean = false,
+    generatedArtifacts: List<com.example.model.GeneratedStudioArtifact> = emptyList(),
+    onPickFolderUri: (Uri) -> Unit = {},
+    onToggleAutoOrganizeFolder: (Boolean) -> Unit = {},
+    onOrganizeFolderNow: () -> Unit = {},
+    onCreatePresentation: (String) -> Unit = {},
+    onCreateDocument: (String) -> Unit = {},
+    onOpenOrShareArtifact: (String, String, String) -> Unit = { _, _, _ -> },
+    onRunAutopilotNow: () -> Unit = {}
 ) {
+    folderOrganizerAndStudioItems(
+        authorizedFolderUri = authorizedFolderUri,
+        autoOrganizeFolder = autoOrganizeFolder,
+        isOrganizingFolder = isOrganizingFolder,
+        lastFolderSummary = lastFolderSummary,
+        isCreatingStudioArtifact = isCreatingStudioArtifact,
+        generatedArtifacts = generatedArtifacts,
+        onPickFolderUri = onPickFolderUri,
+        onToggleAutoOrganizeFolder = onToggleAutoOrganizeFolder,
+        onOrganizeFolderNow = onOrganizeFolderNow,
+        onCreatePresentation = onCreatePresentation,
+        onCreateDocument = onCreateDocument,
+        onOpenOrShareArtifact = onOpenOrShareArtifact,
+        onRunAutopilotNow = onRunAutopilotNow
+    )
+
     item {
         val totalEur = documents.mapNotNull { it.amountEur }.sum()
         DocumentImporterHeader(

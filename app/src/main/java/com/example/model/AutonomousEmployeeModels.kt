@@ -22,11 +22,11 @@ enum class VoiceToneStyle(
     val rateMultiplier: Float,
     val pauseMs: Long
 ) {
-    WARM_CALM("Calmo e Naturale", 1.0f, 0.98f, 220L),
-    CRISP_EXECUTIVE("Diretto e Rapido", 0.99f, 1.09f, 140L),
-    EMPATHETIC("Empatico e Rassicurante", 0.96f, 0.92f, 280L),
-    WITTY("Brillante e Leggero", 1.03f, 1.02f, 200L),
-    URGENT("Chiaro e Prioritario", 1.02f, 1.06f, 160L);
+    WARM_CALM("Sereno e Rilassante", 0.98f, 0.92f, 290L),
+    CRISP_EXECUTIVE("Diretto e Rapido", 0.99f, 1.07f, 150L),
+    EMPATHETIC("Empatico e Rassicurante", 0.95f, 0.89f, 320L),
+    WITTY("Brillante e Leggero", 1.02f, 0.98f, 220L),
+    URGENT("Chiaro e Prioritario", 1.01f, 1.04f, 170L);
 
     companion object {
         fun fromRaw(raw: String?): VoiceToneStyle =
@@ -59,7 +59,7 @@ enum class ApprovalRiskCategory(val labelIt: String) {
 
     companion object {
         fun fromRaw(raw: String?): ApprovalRiskCategory =
-            entries.firstOrNull { it.name == raw } ?: BINDING_EMAIL
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: BINDING_EMAIL
     }
 }
 
@@ -84,7 +84,7 @@ enum class WorkDocumentType(val labelIt: String) {
 
     companion object {
         fun fromRaw(raw: String?): WorkDocumentType =
-            entries.firstOrNull { it.name == raw } ?: REPORT
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: REPORT
     }
 }
 
@@ -270,4 +270,48 @@ data class WorkOverviewReport(
     val videosEditedCount: Int = 0,
     val socialDraftsCount: Int = 0,
     val executiveSummaryIt: String = ""
+)
+
+enum class InboxChannel(val labelIt: String) {
+    EMAIL("Email"),
+    MESSAGE("Messaggio"),
+    WORK_ALERT("Notifica App");
+
+    companion object {
+        fun fromRaw(raw: String?): InboxChannel =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: WORK_ALERT
+    }
+}
+
+data class CapturedInboxItem(
+    val id: String = "",
+    val userId: String = "",
+    val sourceApp: String = "",
+    val packageName: String = "",
+    val channel: String = InboxChannel.MESSAGE.name,
+    val sender: String = "",
+    val title: String = "",
+    val bodyPreview: String = "",
+    val canDirectReply: Boolean = false,
+    val replyKey: String = "",
+    val replied: Boolean = false,
+    val readByAurel: Boolean = false,
+    val receivedAtEpochMs: Long = 0L
+)
+
+data class FolderOrganizationSummary(
+    val folderName: String,
+    val scannedCount: Int,
+    val organizedCount: Int,
+    val analyzedDocuments: List<WorkDocument> = emptyList(),
+    val summaryIt: String = ""
+)
+
+data class GeneratedStudioArtifact(
+    val title: String,
+    val artifactType: String,
+    val pptxPath: String? = null,
+    val pdfPath: String? = null,
+    val textPath: String? = null,
+    val previewSummary: String = ""
 )

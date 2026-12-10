@@ -95,6 +95,8 @@ fun MemoryAndIdentityScreen(
     isBackgroundActive: Boolean = false,
     onToggleBackground: (Boolean, Boolean) -> Unit = { _, _ -> },
     onRefreshCapabilities: () -> Unit = {},
+    autopilotEnabled: Boolean = true,
+    onToggleAutopilot: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -210,7 +212,9 @@ fun MemoryAndIdentityScreen(
                     isBackgroundActive = isBackgroundActive,
                     wakeWordEnabled = wakeWordEnabled,
                     onToggleBackground = onToggleBackground,
-                    onRefreshCapabilities = onRefreshCapabilities
+                    onRefreshCapabilities = onRefreshCapabilities,
+                    autopilotEnabled = autopilotEnabled,
+                    onToggleAutopilot = onToggleAutopilot
                 )
             }
 

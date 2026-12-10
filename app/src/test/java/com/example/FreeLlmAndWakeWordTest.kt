@@ -118,4 +118,60 @@ class FreeLlmAndWakeWordTest {
         assertTrue(loadedBg.alwaysOnEnabled)
         assertTrue(loadedBg.wakeWordEnabled)
     }
+
+    @Test
+    fun `freellmapi normalizes lan urls tunnels and chat completion paths`() {
+        assertEquals(
+            "http://192.168.1.45:3001/v1",
+            FreeLlmApiClient.normalizeBaseV1Url("192.168.1.45:3001")
+        )
+        assertEquals(
+            "http://127.0.0.1:3001/v1",
+            FreeLlmApiClient.normalizeBaseV1Url("http://127.0.0.1:3001/v1/chat/completions")
+        )
+        assertEquals(
+            "https://my-aurel.trycloudflare.com/v1",
+            FreeLlmApiClient.normalizeBaseV1Url("my-aurel.trycloudflare.com/v1/models")
+        )
+    }
+
+    @Test
+    fun `freellmapi strips think tags handles array content and parses models variants`() {
+        val reasoningResponse = """
+            {
+              "model": "deepseek-r1-distill",
+              "choices": [
+                {
+                  "message": {
+                    "content": [
+                      {"type": "text", "text": "<think>analizzo {test} prima</think>\n```json\n{\"spokenReply\":\"Pronto\",\"actionType\":\"NONE\"}\n```"}
+                    ]
+                  }
+                }
+              ],
+              "usage": {"total_tokens": 88}
+            }
+        """.trimIndent()
+        val parsed = FreeLlmApiClient.parseChatCompletionResponse(reasoningResponse, "auto")
+        assertEquals("""{"spokenReply":"Pronto","actionType":"NONE"}""", parsed.content)
+        assertEquals("deepseek-r1-distill", parsed.modelUsed)
+        assertEquals(88, parsed.totalTokens)
+
+        val rootArrayModels = """[{"id":"auto"},{"id":"groq/llama-3.3-70b"}]"""
+        assertEquals(listOf("auto", "groq/llama-3.3-70b"), FreeLlmApiClient.parseModelsResponse(rootArrayModels))
+    }
+
+    @Test
+    fun `freellmapi discovery builds localhost and active wifi subnet candidates skipping own ip`() {
+        val candidates = FreeLlmApiClient.buildCandidateDiscoveryUrls(
+            localIpv4s = listOf("192.168.1.42"),
+            port = 3001
+        )
+        assertEquals("http://127.0.0.1:3001/v1", candidates[0])
+        assertEquals("http://localhost:3001/v1", candidates[1])
+        assertEquals("http://10.0.2.2:3001/v1", candidates[2])
+        assertTrue(candidates.contains("http://192.168.1.1:3001/v1"))
+        assertTrue(candidates.contains("http://192.168.1.25:3001/v1"))
+        assertTrue(!candidates.contains("http://192.168.1.42:3001/v1"))
+    }
 }

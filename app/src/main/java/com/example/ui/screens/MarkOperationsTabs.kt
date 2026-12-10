@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
@@ -303,14 +305,16 @@ fun LazyListScope.markConnectorsSection(
     freeLlmTestStatus: String?,
     onSaveFreeLlm: (FreeLlmConfig) -> Unit,
     onTestFreeLlm: (String, String) -> Unit,
-    onSaveConnectors: (MarkConnectorConfig) -> Unit
+    onSaveConnectors: (MarkConnectorConfig) -> Unit,
+    onAutoDiscoverFreeLlm: (String) -> Unit = {}
 ) {
     item {
         FreeLlmConfigPanel(
             initial = freeLlmConfig,
             testStatus = freeLlmTestStatus,
             onSave = onSaveFreeLlm,
-            onTest = onTestFreeLlm
+            onTest = onTestFreeLlm,
+            onAutoDiscover = onAutoDiscoverFreeLlm
         )
     }
     item {
@@ -326,7 +330,8 @@ private fun FreeLlmConfigPanel(
     initial: FreeLlmConfig,
     testStatus: String?,
     onSave: (FreeLlmConfig) -> Unit,
-    onTest: (String, String) -> Unit
+    onTest: (String, String) -> Unit,
+    onAutoDiscover: (String) -> Unit
 ) {
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var apiKey by remember { mutableStateOf(initial.apiKey) }
@@ -334,7 +339,9 @@ private fun FreeLlmConfigPanel(
     var routingMode by remember { mutableStateOf(initial.routingMode) }
 
     LaunchedEffect(initial) {
-        if (baseUrl.isEmpty() && initial.baseUrl.isNotEmpty()) baseUrl = initial.baseUrl
+        if (initial.baseUrl.isNotEmpty() && (baseUrl.isEmpty() || initial.lastConnectionOk)) {
+            baseUrl = initial.baseUrl
+        }
         if (apiKey.isEmpty() && initial.apiKey.isNotEmpty()) apiKey = initial.apiKey
         modelId = initial.modelId
         routingMode = initial.routingMode
@@ -348,14 +355,14 @@ private fun FreeLlmConfigPanel(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Collega il gateway OpenAI-compatibile `tashfeenahmed/freellmapi` (/v1/chat/completions e /v1/models) per alimentare sia AUREL sia i 7 agenti MARK AI, con failover automatico su Firebase AI Logic.",
+            text = "Collega il tool GitHub `tashfeenahmed/freellmapi` (/v1/chat/completions e /v1/models). Una volta salvato, TUTTE le analisi, risposte vocali, briefing, riordino file, PowerPoint/testi, Autopilot e i 7 agenti MARK AI si appoggiano a FreeLLMAPI.",
             style = MaterialTheme.typography.bodyMedium,
             color = BrushedSilver
         )
         Spacer(Modifier.height(8.dp))
         SectionBadge(
             label = if (initial.isFreeLlmConfigured) {
-                if (initial.lastConnectionOk) "FreeLLMAPI Verificato • ${initial.modelId}" else "Endpoint configurato • ${initial.baseUrl}"
+                if (initial.lastConnectionOk) "FreeLLMAPI Attivo • ${initial.modelId}" else "Endpoint salvato • ${initial.baseUrl}"
             } else {
                 "FreeLLMAPI non configurato — attivo Firebase AI Logic"
             },
@@ -363,12 +370,46 @@ private fun FreeLlmConfigPanel(
         )
         Spacer(Modifier.height(10.dp))
 
+        Text("PRESET RAPIDI FREELMAPI (PORTA PREDEFINITA 3001)", style = MaterialTheme.typography.labelSmall, color = IceBlue)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "PC Wi-Fi :3001" to "http://192.168.1.100:3001/v1",
+                "Termux Telefono :3001" to "http://127.0.0.1:3001/v1",
+                "Emulatore :3001" to "http://10.0.2.2:3001/v1"
+            ).forEach { (label, presetUrl) ->
+                FilterChip(
+                    selected = baseUrl.trim() == presetUrl,
+                    onClick = { baseUrl = presetUrl },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = IceBlue,
+                        selectedLabelColor = ObsidianBlack,
+                        containerColor = SurfaceElevated,
+                        labelColor = BrushedSilver
+                    )
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
         OutlinedTextField(
             value = baseUrl,
             onValueChange = { baseUrl = it },
-            label = { Text("URL Endpoint FreeLLMAPI (es. http://10.0.2.2:8080/v1)") },
+            label = { Text("URL Endpoint FreeLLMAPI (es. http://192.168.1.X:3001/v1 o https://.../v1)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("freellmapi_url_input")
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Su smartphone reale: avvia FreeLLMAPI sul PC e inserisci l'IP Wi-Fi del PC (es. http://192.168.1.25:3001/v1), oppure un tunnel HTTPS (Cloudflare/ngrok), o 127.0.0.1:3001/v1 se gira in locale su Termux.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedSilver
         )
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -387,13 +428,37 @@ private fun FreeLlmConfigPanel(
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (initial.lastDiscoveredModels.isNotEmpty()) {
+        val selectableModels = remember(initial.lastDiscoveredModels) {
+            (listOf("auto") + initial.lastDiscoveredModels).distinct()
+        }
+        if (selectableModels.size > 1) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Modelli rilevati: ${initial.lastDiscoveredModels.take(6).joinToString(", ")}",
+                text = "MODELLI RILEVATI DA /v1/models (TOCCA PER SELEZIONARE):",
                 style = MaterialTheme.typography.labelSmall,
                 color = EmeraldVerified
             )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                selectableModels.take(10).forEach { m ->
+                    FilterChip(
+                        selected = modelId.trim() == m,
+                        onClick = { modelId = m },
+                        label = { Text(m) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = EmeraldVerified,
+                            selectedLabelColor = ObsidianBlack,
+                            containerColor = SurfaceElevated,
+                            labelColor = BrushedSilver
+                        )
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -424,6 +489,15 @@ private fun FreeLlmConfigPanel(
         }
 
         Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { onAutoDiscover(apiKey) },
+            modifier = Modifier.fillMaxWidth().testTag("autodiscover_freellmapi_button")
+        ) {
+            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Rileva e Configura Auto (:3001 su Wi-Fi / Termux)", color = EmeraldVerified)
+        }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { onTest(baseUrl, apiKey) },

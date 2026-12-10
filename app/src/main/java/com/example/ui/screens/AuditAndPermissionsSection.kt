@@ -76,6 +76,7 @@ fun ConnectedAppsAndAuditHeader(
             AuditCapRow("Motore AI Intelligente", activeAiProvider, true)
             AuditCapRow("Servizio Sempre Attivo (Background)", if (capabilities.backgroundServiceRunning) "Attivo in notifica" else "Disattivato", capabilities.backgroundServiceRunning)
             AuditCapRow("Microfono & Voce Espressiva", if (capabilities.microphoneGranted) "Autorizzato" else "Da autorizzare", capabilities.microphoneGranted)
+            AuditCapRow("Lettura Email & Messaggi (Notifiche)", if (capabilities.notificationListenerActive) "Attivo in tempo reale" else "Da autorizzare", capabilities.notificationListenerActive)
             AuditCapRow("Accessibilità (Controllo App Esterno)", if (capabilities.accessibilityActive) "Attivo" else "Non attivo", capabilities.accessibilityActive)
             AuditCapRow("Contatti & Chiamate Rapide", if (capabilities.contactsGranted) "Autorizzati" else "Solo su conferma manuale", capabilities.contactsGranted)
             AuditCapRow("Photo Picker & Documenti SAF", "Nativo zero-permessi (Privacy-first)", true)
@@ -95,11 +96,22 @@ fun ConnectedAppsAndAuditHeader(
                     Text("Accessibilità OS", color = ChampagneGold)
                 }
                 OutlinedButton(
-                    onClick = onOpenIdentitySettings,
+                    onClick = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Identità & Memoria", color = BrushedSilver)
+                    Text("Lettura Posta", color = ChampagneGold)
                 }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onOpenIdentitySettings,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Identità & Memoria", color = BrushedSilver)
             }
 
             Spacer(Modifier.height(8.dp))

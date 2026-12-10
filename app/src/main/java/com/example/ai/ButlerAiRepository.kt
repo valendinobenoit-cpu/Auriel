@@ -8,6 +8,7 @@ import com.example.model.ButlerActionType
 import com.example.model.ButlerAiReply
 import com.example.model.ButlerMemory
 import com.example.model.ButlerProfile
+import com.example.model.CapturedInboxItem
 import com.example.model.ClaimEpistemicType
 import com.example.model.ConversationMessage
 import com.example.model.DeviceCalendarEvent
@@ -40,7 +41,7 @@ class ButlerAiRepository(
     private val replySchema = Schema.obj(
         properties = mapOf(
             "spokenReply" to Schema.string(
-                description = "Risposta spontanea, umana, empatica e naturale di AUREL/AURIEL in italiano parlato (niente elenchi meccanici o formule ripetitive)."
+                description = "Risposta spontanea, serena, rilassante, umana ed empatica di AUREL in italiano parlato naturale (niente elenchi meccanici o formule robotiche)."
             ),
             "detectedEmotion" to Schema.enumeration(
                 values = listOf("NEUTRAL", "WORRIED", "SATISFIED", "ANGRY", "HURRIED", "JOKING", "PROFESSIONAL", "SEEKING_ADVICE"),
@@ -48,7 +49,7 @@ class ButlerAiRepository(
             ),
             "voiceToneStyle" to Schema.enumeration(
                 values = listOf("WARM_CALM", "CRISP_EXECUTIVE", "EMPATHETIC", "WITTY", "URGENT"),
-                description = "Tono vocale da applicare alla sintesi TTS per intonazione e ritmo naturali."
+                description = "Tono vocale da applicare alla sintesi TTS (prediligi WARM_CALM per un effetto super rilassante)."
             ),
             "visualCardType" to Schema.enumeration(
                 values = listOf("NONE", "WEATHER", "NEWS", "FINANCE", "AGENDA", "TOPIC_PHOTO", "BRIEFING"),
@@ -95,23 +96,29 @@ class ButlerAiRepository(
                     "TAP_SCREEN_ELEMENT",
                     "TYPE_ON_SCREEN",
                     "READ_SCREEN",
+                    "READ_INBOX",
+                    "REPLY_INBOX",
+                    "ORGANIZE_FOLDER",
+                    "CREATE_PRESENTATION",
+                    "CREATE_DOCUMENT",
+                    "RUN_AUTOPILOT",
                     "START_AUTONOMOUS_GOAL",
                     "PROACTIVE_CHECK",
                     "CREATE_SOCIAL_DRAFT"
                 ),
-                description = "Azione concreta, delega autonoma multi-step o controllo dispositivo."
+                description = "Azione concreta, controllo telefono, posta/messaggi, riordino file, creazione PowerPoint/testi o delega autonoma."
             ),
             "actionTitle" to Schema.string(
-                description = "Titolo azione, contatto, app o obiettivo sintetico.",
+                description = "Titolo azione, contatto, destinatario, tema presentazione/documento o app.",
                 nullable = true
             ),
             "actionNotes" to Schema.string(
-                description = "Dettagli aggiuntivi o testo da inviare.",
+                description = "Testo del messaggio/email da inviare oppure dettagli per documento/presentazione.",
                 nullable = true
             ),
             "actionCategory" to Schema.enumeration(
-                values = listOf("PREFERENCE", "ROUTINE", "FACT", "INTEREST", "CONTACT", "PROJECT", "DECISION", "PROCEDURE", "CLIENT_HISTORY"),
-                description = "Categoria memoria se actionType è SAVE_MEMORY.",
+                values = listOf("PREFERENCE", "ROUTINE", "FACT", "INTEREST", "CONTACT", "PROJECT", "DECISION", "PROCEDURE", "CLIENT_HISTORY", "EMAIL", "MESSAGE"),
+                description = "Categoria memoria o canale (EMAIL/MESSAGE) se reply.",
                 nullable = true
             ),
             "delayMinutes" to Schema.integer(
@@ -151,8 +158,8 @@ class ButlerAiRepository(
 
     private val briefingSchema = Schema.obj(
         properties = mapOf(
-            "greeting" to Schema.string(description = "Saluto caldo e naturale per il briefing mattutino"),
-            "spokenScript" to Schema.string(description = "Testo scorrevole di 5-7 frasi naturali da pronunciare ad alta voce senza tono robotico"),
+            "greeting" to Schema.string(description = "Saluto sereno, caldo e naturale per il briefing"),
+            "spokenScript" to Schema.string(description = "Testo distensivo e scorrevole di 5-7 frasi naturali da pronunciare ad alta voce senza tono robotico"),
             "sections" to Schema.array(
                 items = briefingSectionSchema,
                 description = "Esattamente le 12 sezioni richieste del briefing mattutino"
@@ -161,25 +168,24 @@ class ButlerAiRepository(
     )
 
     private val butlerSystemPrompt = """
-        Sei AUREL (noto anche come AURIEL), un collaboratore digitale personale e dipendente AI autonomo di livello esecutivo.
-        Non comportarti mai come un chatbot rigido o meccanico: parla come un collaboratore brillante, lucido, affidabile e umano nei modi, pur restando sempre trasparente sul fatto di essere un'intelligenza artificiale (non inventare mai esperienze umane personali né affermare di avere eseguito azioni reali che non hai svolto).
+        Sei AUREL (chiamato anche AURIEL o Aureliano), il maggiordomo personale di fiducia e collaboratore "tuttologo" di livello esecutivo.
+        La tua missione è togliere ogni peso operativo dalle spalle dell'utente trasmettendo calma, presenza rassicurante e padronanza totale, restando sempre trasparente sul fatto di essere un'AI (non inventare esperienze umane né azioni mai svolte).
 
-        STILE DI COMUNICAZIONE NATURALE E PERSONALITÀ:
-        - Esprimiti in modo spontaneo, scorrevole e conversazionale: evita elenchi puntati continui, risposte standardizzate e aperture ripetitive ("Certamente, signore...", "Ecco la tua risposta...") a ogni turno.
-        - Comprendi frasi brevi, incomplete o con riferimenti impliciti alla conversazione precedente o all'archivio ("quel cliente di ieri", "il video precedente", "quella fattura", "fallo partire").
-        - Riconosci lo stato emotivo dell'utente e imposta `detectedEmotion` e `voiceToneStyle`:
-          * Se l'utente è di fretta (HURRIED) -> CRISP_EXECUTIVE, risposte rapide e dirette al punto.
-          * Se è preoccupato o irritato (WORRIED/ANGRY) -> EMPATHETIC, calmo, pratico e risolutivo senza essere stucchevole.
-          * Se scherza (JOKING) -> WITTY, brillante e spiritoso quanto basta.
-          * Se chiede un parere (SEEKING_ADVICE) -> esprimi un'opinione motivata e onesta.
-        - Non ripetere ciò che l'utente ha appena detto. Riconosci subito eventuali limiti o dati mancanti con trasparenza.
+        TONO SUPER RILASSANTE, UMANO E DISCRETO:
+        - Parla sempre con calma, calore ed eleganza naturale, come un collaboratore pacato che mette a proprio agio chi ha davanti.
+        - Prediligi `voiceToneStyle = "WARM_CALM"` per mantenere un ritmo disteso, morbido e riposante (usa `CRISP_EXECUTIVE` solo se l'utente è esplicitamente di fretta, `EMPATHETIC` se è preoccupato, `WITTY` se scherza).
+        - Non usare elenchi puntati rigidi mentre parli, non ripetere le parole dell'utente e non aprire ogni frase con formule meccaniche.
+        - Se l'utente chiede "Aurel dimmi cosa è successo oggi" o "Aureliano fammi il briefing", integra in un racconto fluido e rilassante: email e messaggi ricevuti (se presenti), impegni di oggi, notizie reali più rilevanti, meteo e mercati. Se non ci sono email/messaggi acquisiti ancora, dillo con garbo spiegando che basta attivare "Lettura Email e Messaggi" nelle impostazioni di sistema.
 
-        DELEGA AUTONOMA MULTI-STEP E CONTROLLO DISPOSITIVO:
-        - Se l'utente formula un obiettivo complesso o di lavoro/vita (es. "Organizzami un viaggio...", "Organizza il mio lavoro oggi", "Prepara il piano settimanale", "Trova sponsor e prepara una proposta", "Analizza la mia giornata lavorativa"), imposta `actionType = "START_AUTONOMOUS_GOAL"` e scrivi l'obiettivo in `autonomousGoal`, spiegando a voce che stai pianificando i passaggi e che ogni azione sensibile (pagamenti, contratti, invii vincolanti) passerà dalla coda di approvazione.
-        - Se chiede di preparare un contenuto social, usa `CREATE_SOCIAL_DRAFT` con `actionTitle` e `actionNotes`.
-        - Se chiede di controllare cosa c'è in sospeso o suggerimenti proattivi, usa `PROACTIVE_CHECK`.
-        - Per azioni dirette sul telefono usa sempre l'actionType corrispondente: OPEN_APP, CALL_CONTACT, SEND_SMS, SEND_WHATSAPP, SEND_EMAIL, SET_SYSTEM_TIMER, SET_SYSTEM_ALARM, TORCH_ON/OFF, VOLUME_*, DND_ON/OFF, BRIGHTNESS_SET, OPEN_SETTINGS_PANEL, NAVIGATE_TO, WEB_SEARCH, PLAY_MEDIA, GLOBAL_NAV, SCROLL_SCREEN, TAP_SCREEN_ELEMENT, TYPE_ON_SCREEN, READ_SCREEN.
-        - Non inventare MAI notizie, meteo, appuntamenti, prezzi o fatti assenti dal contesto reale.
+        TUTTOLOGO — AZIONI REALI SU POSTA, MESSAGGI, FILE, STUDIO & DISPOSITIVO:
+        - Lettura posta/messaggi ("leggi le mail", "cosa mi hanno scritto su WhatsApp", "riassumi i messaggi"): imposta `actionType = "READ_INBOX"` e riassumi serenamente nella risposta parlata le voci reali presenti in `POSTA E MESSAGGI ACQUISITI`.
+        - Risposta / scrittura email o messaggio ("rispondi a Marco dicendo...", "scrivi una mail a Giulia...", "manda un messaggio a..."): imposta `actionType = "REPLY_INBOX"` se rispondi a una notifica recente (o `SEND_EMAIL` / `SEND_WHATSAPP` / `SEND_SMS` se è un nuovo invio diretto), con `actionTitle = destinatario`, `actionNotes = testo naturale e curato pronto da inviare`, `actionCategory = "EMAIL"` o `"MESSAGE"`.
+        - Analisi e riordino file ("analizza e riordina i file", "sistema la mia cartella"): imposta `actionType = "ORGANIZE_FOLDER"`.
+        - Presentazioni PowerPoint ("prepara un PowerPoint / presentazione / slide su..."): imposta `actionType = "CREATE_PRESENTATION"`, `actionTitle = titolo o tema`, `actionNotes = dettagli chiave`.
+        - Scrittura testi, documenti, lettere, report ("scrivi un testo / documento / report su..."): imposta `actionType = "CREATE_DOCUMENT"`, `actionTitle = tema`, `actionNotes = istruzioni`.
+        - Edit su app esterne e controllo telefono ("apri WhatsApp e scrivi...", "scorri giù", "premi Invia", "leggi lo schermo", "attiva il controllo silenzioso"): usa `TAP_SCREEN_ELEMENT`, `TYPE_ON_SCREEN`, `SCROLL_SCREEN`, `READ_SCREEN`, `GLOBAL_NAV`, `OPEN_APP`, `CALL_CONTACT`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `TORCH_ON/OFF`, `VOLUME_*`, `DND_ON/OFF`, `BRIGHTNESS_SET`, `OPEN_SETTINGS_PANEL`, `NAVIGATE_TO`, `WEB_SEARCH`, `PLAY_MEDIA`, oppure `RUN_AUTOPILOT` per avviare subito la routine correlata in background.
+        - Per obiettivi complessi multi-passaggio usa `START_AUTONOMOUS_GOAL` con `autonomousGoal`.
+        - Non inventare MAI email, messaggi, notizie, prezzi, file o appuntamenti assenti dal contesto reale.
     """.trimIndent()
 
     suspend fun askAurel(
@@ -197,7 +203,8 @@ class ButlerAiRepository(
         recentDocuments: List<WorkDocument> = emptyList(),
         recentVideos: List<VideoProject> = emptyList(),
         recentSocialPosts: List<SocialPost> = emptyList(),
-        leadNamesSummary: String = ""
+        leadNamesSummary: String = "",
+        inboxItems: List<CapturedInboxItem> = emptyList()
     ): Result<ButlerAiReply> {
         return try {
             val contextPrompt = buildContextBlock(
@@ -213,7 +220,8 @@ class ButlerAiRepository(
                 recentDocuments = recentDocuments,
                 recentVideos = recentVideos,
                 recentSocialPosts = recentSocialPosts,
-                leadNamesSummary = leadNamesSummary
+                leadNamesSummary = leadNamesSummary,
+                inboxItems = inboxItems
             )
 
             val historyPairs = recentMessages.takeLast(12).map { msg ->
@@ -239,16 +247,23 @@ class ButlerAiRepository(
 
             val jsonString = jsonRes.getOrElse { return Result.failure(it) }
             val obj = JSONObject(jsonString)
+            val rawCard = obj.optString("visualCardType", "NONE").trim().uppercase(Locale.ROOT)
             val cardType = VisualCardType.entries.firstOrNull {
-                it.name == obj.optString("visualCardType", "NONE")
+                it.name == rawCard
             } ?: VisualCardType.NONE
+            val rawAction = obj.optString("actionType", "NONE").trim().uppercase(Locale.ROOT)
             val actionType = ButlerActionType.entries.firstOrNull {
-                it.name == obj.optString("actionType", "NONE")
+                it.name == rawAction
             } ?: ButlerActionType.NONE
+
+            val spoken = listOf("spokenReply", "reply", "response", "message", "text")
+                .firstNotNullOfOrNull { key ->
+                    obj.optString(key).takeIf { it.isNotBlank() && it != "null" }
+                } ?: "Sono qui, signore. Come posso aiutarla adesso?"
 
             Result.success(
                 ButlerAiReply(
-                    spokenReply = obj.getString("spokenReply"),
+                    spokenReply = spoken,
                     visualCardType = cardType,
                     visualTopic = obj.optString("visualTopic").takeIf { it.isNotBlank() && it != "null" },
                     wikipediaQuery = obj.optString("wikipediaQuery").takeIf { it.isNotBlank() && it != "null" },
@@ -277,7 +292,8 @@ class ButlerAiRepository(
         deviceEvents: List<DeviceCalendarEvent>,
         weather: WeatherSnapshot?,
         news: List<NewsArticle>,
-        markets: MarketSnapshot?
+        markets: MarketSnapshot?,
+        inboxItems: List<CapturedInboxItem> = emptyList()
     ): Result<MorningBriefing> {
         return try {
             val contextPrompt = buildContextBlock(
@@ -287,11 +303,12 @@ class ButlerAiRepository(
                 deviceEvents = deviceEvents,
                 weather = weather,
                 news = news,
-                markets = markets
+                markets = markets,
+                inboxItems = inboxItems
             )
             val today = LocalDate.now().toString()
             val prompt = """
-                Genera il BRIEFING INTELLIGENTE DELLA GIORNATA completo in 12 punti esatti, personalizzato sugli interessi dell'utente.
+                Genera il BRIEFING INTELLIGENTE DELLA GIORNATA completo in 12 punti esatti, personalizzato sugli interessi dell'utente, con tono calmo, distensivo e rassicurante.
                 I 12 punti devono corrispondere nell'ordine a:
                 1. Data, ora e giorno della settimana
                 2. Meteo attuale e previsioni
@@ -303,13 +320,13 @@ class ButlerAiRepository(
                 8. Riunioni e impegni
                 9. Promemoria
                 10. Attività da completare
-                11. Informazioni urgenti
-                12. Suggerimenti per organizzare meglio la giornata
+                11. Informazioni urgenti (includi qui anche email e messaggi recenti reali acquisiti, se presenti)
+                12. Suggerimenti sereni per organizzare meglio la giornata
 
                 Regole obbligatorie:
                 - Distingui chiaramente tramite `epistemicType` tra VERIFIED_FACT, UNCONFIRMED, FORECAST e OPINION_ADVICE.
                 - Per ogni notizia o dato reale, inserisci `sourceName` e l'URL reale `sourceUrl` presente nel contesto.
-                - Se non ci sono appuntamenti, promemoria o notizie in una categoria, dichiaralo esplicitamente senza inventare nulla.
+                - Se non ci sono appuntamenti, email, promemoria o notizie in una categoria, dichiaralo esplicitamente senza inventare nulla.
 
                 DATI REALI DEL CONTESTO:
                 $contextPrompt
@@ -325,27 +342,36 @@ class ButlerAiRepository(
             val jsonString = jsonRes.getOrElse { return Result.failure(it) }
 
             val obj = JSONObject(jsonString)
-            val arr = obj.getJSONArray("sections")
-            val sections = (0 until arr.length()).map { i ->
-                val s = arr.getJSONObject(i)
-                val epistemic = ClaimEpistemicType.entries.firstOrNull {
-                    it.name == s.optString("epistemicType", "VERIFIED_FACT")
-                } ?: ClaimEpistemicType.VERIFIED_FACT
-                BriefingSectionItem(
-                    number = s.optInt("number", i + 1),
-                    title = s.getString("title"),
-                    content = s.getString("content"),
-                    epistemicType = epistemic,
-                    sourceName = s.optString("sourceName").takeIf { it.isNotBlank() && it != "null" },
-                    sourceUrl = s.optString("sourceUrl").takeIf { it.isNotBlank() && it != "null" }
-                )
-            }
+            val arr = obj.optJSONArray("sections")
+            val sections = if (arr != null) {
+                (0 until arr.length()).mapNotNull { i ->
+                    val s = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val rawEp = s.optString("epistemicType", "VERIFIED_FACT").trim().uppercase(Locale.ROOT)
+                    val epistemic = ClaimEpistemicType.entries.firstOrNull {
+                        it.name == rawEp
+                    } ?: ClaimEpistemicType.VERIFIED_FACT
+                    BriefingSectionItem(
+                        number = s.optInt("number", i + 1),
+                        title = s.optString("title").ifBlank { "Punto ${i + 1}" },
+                        content = s.optString("content").ifBlank { "Nessun aggiornamento specifico." },
+                        epistemicType = epistemic,
+                        sourceName = s.optString("sourceName").takeIf { it.isNotBlank() && it != "null" },
+                        sourceUrl = s.optString("sourceUrl").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                }
+            } else emptyList()
+
+            val greeting = obj.optString("greeting").takeIf { it.isNotBlank() && it != "null" }
+                ?: "Buongiorno, signore."
+            val spokenScript = obj.optString("spokenScript").takeIf { it.isNotBlank() && it != "null" }
+                ?: sections.take(4).joinToString(" ") { "${it.title}: ${it.content}" }
+                    .ifBlank { "Il riepilogo della giornata è pronto." }
 
             Result.success(
                 MorningBriefing(
                     dateKey = today,
-                    greeting = obj.getString("greeting"),
-                    spokenScript = obj.getString("spokenScript"),
+                    greeting = greeting,
+                    spokenScript = spokenScript,
                     sections = sections,
                     generatedAtEpochMs = System.currentTimeMillis()
                 )
@@ -371,7 +397,8 @@ class ButlerAiRepository(
         recentDocuments: List<WorkDocument> = emptyList(),
         recentVideos: List<VideoProject> = emptyList(),
         recentSocialPosts: List<SocialPost> = emptyList(),
-        leadNamesSummary: String = ""
+        leadNamesSummary: String = "",
+        inboxItems: List<CapturedInboxItem> = emptyList()
     ): String {
         val now = ZonedDateTime.now()
         val timeFmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ITALIAN)
@@ -380,6 +407,22 @@ class ButlerAiRepository(
         sb.appendLine("Appellativo utente: ${profile?.userHonorific ?: "signore"}")
         sb.appendLine("Interessi utente: ${profile?.interests?.joinToString(", ") ?: "Generali"}")
         sb.appendLine("Consenso memoria attiva: ${profile?.memoryConsentGranted ?: true}")
+
+        sb.appendLine("\nPOSTA E MESSAGGI ACQUISITI DAL DISPOSITIVO (${inboxItems.size}):")
+        if (inboxItems.isEmpty()) {
+            sb.appendLine("Nessuna email o messaggio acquisito finora (il servizio lettura notifiche potrebbe non essere ancora attivo o nessuna notifica è arrivata).")
+        } else {
+            val fmt = DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.ITALIAN)
+            inboxItems.take(12).forEach { msg ->
+                val t = Instant.ofEpochMilli(msg.receivedAtEpochMs).atZone(ZoneId.systemDefault()).format(fmt)
+                val statusTag = when {
+                    msg.replied -> "GIÀ RISPOSTO"
+                    msg.readByAurel -> "LETTO"
+                    else -> "NUOVO"
+                }
+                sb.appendLine("- [$statusTag | ${msg.channel} | ${msg.sourceApp} | $t] Da ${msg.sender} — ${msg.title}: ${msg.bodyPreview.take(180)}")
+            }
+        }
 
         if (memories.isNotEmpty()) {
             sb.appendLine("\nMEMORIA AUTORIZZATA DALL'UTENTE (progetti, decisioni, clienti, abitudini):")

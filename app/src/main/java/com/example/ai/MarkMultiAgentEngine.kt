@@ -132,7 +132,9 @@ class MarkMultiAgentEngine(
                 opportunityScore = obj.optInt("opportunityScore", 65).coerceIn(1, 100),
                 compatibilityScore = obj.optInt("compatibilityScore", 65).coerceIn(1, 100),
                 estimatedValueEur = obj.optInt("estimatedValueEur", 2500).coerceIn(0, 5_000_000),
-                executiveSummary = obj.getString("executiveSummary"),
+                executiveSummary = obj.optString("executiveSummary").ifBlank {
+                    "Analisi completata per ${company.companyName} (${company.domain})."
+                },
                 pricingBenchmarks = obj.optString("pricingBenchmarks", "Benchmark indicativo di mercato.")
             )
         }
@@ -222,12 +224,16 @@ class MarkMultiAgentEngine(
         return res.mapCatching { raw ->
             val obj = JSONObject(raw)
             MarkSalesPackageOutput(
-                dealTitle = obj.getString("dealTitle"),
-                sponsorTier = obj.optString("sponsorTier", "Sponsor Partner"),
-                proposalSummary = obj.getString("proposalSummary"),
-                pricingStrategy = obj.optString("pricingStrategy"),
-                emailSubject = obj.getString("emailSubject"),
-                emailDraft = obj.getString("emailDraft")
+                dealTitle = obj.optString("dealTitle").ifBlank { "Proposta commerciale • ${lead.companyName}" },
+                sponsorTier = obj.optString("sponsorTier", "Sponsor Partner").ifBlank { "Sponsor Partner" },
+                proposalSummary = obj.optString("proposalSummary").ifBlank {
+                    "Pacchetto collaborazione strategica su misura per ${lead.companyName}."
+                },
+                pricingStrategy = obj.optString("pricingStrategy").ifBlank { "Valore indicativo €${lead.estimatedValueEur}" },
+                emailSubject = obj.optString("emailSubject").ifBlank { "Proposta di collaborazione per ${lead.companyName}" },
+                emailDraft = obj.optString("emailDraft").ifBlank {
+                    "Gentile team ${lead.companyName}, desideriamo condividere una proposta di collaborazione."
+                }
             )
         }
     }
@@ -282,9 +288,11 @@ class MarkMultiAgentEngine(
         return res.mapCatching { raw ->
             val obj = JSONObject(raw)
             MarkFollowUpRecommendation(
-                followUpSubject = obj.getString("followUpSubject"),
-                followUpDraft = obj.getString("followUpDraft"),
-                rationale = obj.getString("rationale")
+                followUpSubject = obj.optString("followUpSubject").ifBlank { "Re: ${deal.emailSubject}" },
+                followUpDraft = obj.optString("followUpDraft").ifBlank {
+                    "Gentile team ${deal.companyName}, le scrivo un breve promemoria sulla nostra proposta."
+                },
+                rationale = obj.optString("rationale").ifBlank { "Follow-up strategico non invasivo." }
             )
         }
     }
@@ -324,9 +332,11 @@ class MarkMultiAgentEngine(
             val obj = JSONObject(raw)
             MarkStrategyInsight(
                 userId = userId,
-                title = obj.getString("title"),
+                title = obj.optString("title").ifBlank { "Insight Strategico Pipeline" },
                 metricBasis = metricBasis,
-                recommendation = obj.getString("recommendation"),
+                recommendation = obj.optString("recommendation").ifBlank {
+                    "Concentrare i follow-up sui contatti già verificati con priorità alta."
+                },
                 conversionRatePercent = conversionPct
             )
         }

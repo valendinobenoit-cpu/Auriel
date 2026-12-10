@@ -26,10 +26,17 @@ import com.example.ai.UnifiedAiEngine
 import com.example.control.DeviceControlManager
 import com.example.data.ButlerRepository
 import com.example.data.DeviceCalendarReader
+import com.example.data.EmployeeRepository
+import com.example.data.MarkCrmRepository
 import com.example.data.local.AppDatabase
+import com.example.employee.AutopilotEngine
+import com.example.employee.PresentationStudioEngine
+import com.example.employee.SafFolderOrganizer
 import com.example.model.AgendaItemType
 import com.example.model.ButlerActionType
 import com.example.model.ButlerAiReply
+import com.example.model.CapturedInboxItem
+import com.example.model.InboxChannel
 import com.example.model.MemoryCategory
 import com.example.model.PriorityLevel
 import com.example.model.VoiceGender
@@ -37,14 +44,17 @@ import com.example.network.LiveIntelRepository
 import com.example.voice.AurelVoiceEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -58,6 +68,8 @@ class AurelBackgroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var repository: ButlerRepository
+    private lateinit var employeeRepo: EmployeeRepository
+    private lateinit var markRepo: MarkCrmRepository
     private lateinit var liveIntel: LiveIntelRepository
     private lateinit var prefsStore: IntegrationsPreferencesStore
     private lateinit var unifiedAi: UnifiedAiEngine
@@ -68,11 +80,14 @@ class AurelBackgroundService : Service() {
     private var configuredWakeWord = "Aurel"
     private var stoppedByUser = false
     private var bootStartedWithoutMicFgs = false
+    private var autopilotTickerJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
         val db = AppDatabase.getInstance(applicationContext)
         repository = ButlerRepository(db)
+        employeeRepo = EmployeeRepository(db)
+        markRepo = MarkCrmRepository(db)
         liveIntel = LiveIntelRepository()
         prefsStore = IntegrationsPreferencesStore(applicationContext)
         unifiedAi = UnifiedAiEngine()
@@ -94,6 +109,36 @@ class AurelBackgroundService : Service() {
                         configuredWakeWord = profile.wakeWord.trim()
                     }
                 }
+            }
+        }
+        startAutopilotTicker()
+    }
+
+    private fun startAutopilotTicker() {
+        autopilotTickerJob?.cancel()
+        autopilotTickerJob = serviceScope.launch {
+            delay(90_000L)
+            while (isActive) {
+                val cfg = runCatching { prefsStore.backgroundControlConfig.first() }.getOrNull()
+                val busyVoice = voiceEngine.isListening.value || voiceEngine.isSpeaking.value
+                if (cfg?.autopilotEnabled == true && !busyVoice && !stoppedByUser) {
+                    AutopilotEngine.runCorrelatedCycle(
+                        context = applicationContext,
+                        userId = LOCAL_USER_ID,
+                        butlerRepo = repository,
+                        employeeRepo = employeeRepo,
+                        markRepo = markRepo,
+                        liveIntel = liveIntel,
+                        prefsStore = prefsStore,
+                        unifiedAi = unifiedAi,
+                        forceFolderOrganization = false
+                    ).onSuccess { report ->
+                        if (report.correlatedActionsCount > 0 || report.unreadInboxCount > 0) {
+                            updateNotification("AUREL • ${report.spokenDigestIt}")
+                        }
+                    }
+                }
+                delay(15 * 60_000L)
             }
         }
     }
@@ -299,6 +344,7 @@ class AurelBackgroundService : Service() {
             val memories = repository.observeMemories(LOCAL_USER_ID).firstOrNull().orEmpty()
             val agenda = repository.observeAgendaItems(LOCAL_USER_ID).firstOrNull().orEmpty()
             val history = repository.observeConversations(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val inboxItems = employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty()
             val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
 
             val city = profile?.cityName ?: "Milano"
@@ -318,7 +364,8 @@ class AurelBackgroundService : Service() {
                 recentMessages = history,
                 weather = weatherJob.await(),
                 news = newsJob.await(),
-                markets = marketsJob.await()
+                markets = marketsJob.await(),
+                inboxItems = inboxItems
             )
 
             replyRes.onSuccess { reply ->
@@ -368,6 +415,7 @@ class AurelBackgroundService : Service() {
             val profile = repository.observeProfile(LOCAL_USER_ID).firstOrNull()
             val memories = repository.observeMemories(LOCAL_USER_ID).firstOrNull().orEmpty()
             val agenda = repository.observeAgendaItems(LOCAL_USER_ID).firstOrNull().orEmpty()
+            val inboxItems = employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty()
             val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
 
             val weather = liveIntel.fetchWeather(
@@ -385,7 +433,8 @@ class AurelBackgroundService : Service() {
                 deviceEvents = deviceEvents,
                 weather = weather,
                 news = news,
-                markets = markets
+                markets = markets,
+                inboxItems = inboxItems
             ).onSuccess { briefing ->
                 repository.saveBriefingRecord(
                     userId = LOCAL_USER_ID,
@@ -443,6 +492,78 @@ class AurelBackgroundService : Service() {
             ButlerActionType.GENERATE_BRIEFING -> {
                 runBackgroundBriefing()
                 return ""
+            }
+            ButlerActionType.READ_INBOX -> {
+                employeeRepo.markAllInboxRead(LOCAL_USER_ID)
+                return ""
+            }
+            ButlerActionType.REPLY_INBOX -> {
+                val body = reply.actionNotes?.trim().orEmpty()
+                if (title.isNotBlank() && body.isNotBlank()) {
+                    val inbox = employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty()
+                    val matched = inbox.firstOrNull {
+                        it.sender.contains(title, ignoreCase = true) || it.title.contains(title, ignoreCase = true)
+                    }
+                    if (matched != null && AurelNotificationListenerService.sendDirectReply(applicationContext, matched.replyKey, body)) {
+                        employeeRepo.markInboxReplied(LOCAL_USER_ID, matched.id)
+                        employeeRepo.logAudit(LOCAL_USER_ID, "AURIEL", "Risposta vocale diretta (${matched.sourceApp})", "A ${matched.sender}: $body", false)
+                        return "Risposta inviata a ${matched.sender}."
+                    }
+                    val res = if (reply.actionCategory.equals("EMAIL", ignoreCase = true) || matched?.channel == InboxChannel.EMAIL.name) {
+                        DeviceControlManager.composeEmail(applicationContext, title, "Re: ${matched?.title ?: "Messaggio"}", body)
+                    } else {
+                        DeviceControlManager.composeWhatsApp(applicationContext, title, body)
+                    }
+                    return res.feedbackIt
+                }
+                return ""
+            }
+            ButlerActionType.ORGANIZE_FOLDER -> {
+                val folderUri = prefsStore.backgroundControlConfig.first().authorizedFolderUri
+                if (folderUri.isBlank()) {
+                    return "Per riordinare i file selezioni prima la cartella in Dashboard Documenti."
+                }
+                val res = SafFolderOrganizer.analyzeAndOrganizeFolder(
+                    context = applicationContext,
+                    userId = LOCAL_USER_ID,
+                    treeUri = android.net.Uri.parse(folderUri),
+                    unifiedAi = unifiedAi
+                )
+                return res.getOrNull()?.let { summary ->
+                    summary.analyzedDocuments.forEach { employeeRepo.saveDocument(it) }
+                    employeeRepo.logAudit(LOCAL_USER_ID, "AURIEL", "Riordino cartella vocale", summary.summaryIt, true)
+                    summary.summaryIt
+                } ?: "Non sono riuscito ad accedere alla cartella."
+            }
+            ButlerActionType.CREATE_PRESENTATION -> {
+                val topic = title.ifBlank { reply.actionNotes ?: "Presentazione AUREL" }
+                val res = PresentationStudioEngine.createPresentation(applicationContext, topic, "", unifiedAi)
+                return res.getOrNull()?.let { art ->
+                    employeeRepo.logAudit(LOCAL_USER_ID, "AURIEL", "Creazione PowerPoint", art.previewSummary, true)
+                    art.previewSummary
+                } ?: ""
+            }
+            ButlerActionType.CREATE_DOCUMENT -> {
+                val topic = title.ifBlank { reply.actionNotes ?: "Documento AUREL" }
+                val res = PresentationStudioEngine.createWrittenDocument(applicationContext, topic, "", unifiedAi)
+                return res.getOrNull()?.let { art ->
+                    employeeRepo.logAudit(LOCAL_USER_ID, "AURIEL", "Redazione documento", art.previewSummary, true)
+                    art.previewSummary
+                } ?: ""
+            }
+            ButlerActionType.RUN_AUTOPILOT -> {
+                val res = AutopilotEngine.runCorrelatedCycle(
+                    context = applicationContext,
+                    userId = LOCAL_USER_ID,
+                    butlerRepo = repository,
+                    employeeRepo = employeeRepo,
+                    markRepo = markRepo,
+                    liveIntel = liveIntel,
+                    prefsStore = prefsStore,
+                    unifiedAi = unifiedAi,
+                    forceFolderOrganization = true
+                )
+                return res.getOrNull()?.spokenDigestIt.orEmpty()
             }
             else -> {
                 val deviceRes = DeviceControlManager.executeAction(applicationContext, reply)

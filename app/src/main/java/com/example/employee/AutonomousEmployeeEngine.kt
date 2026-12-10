@@ -96,18 +96,36 @@ class AutonomousEmployeeEngine(
             ).getOrElse { return Result.failure(it) }
 
             val obj = JSONObject(res)
-            val arr = obj.getJSONArray("steps")
-            val steps = (0 until arr.length()).map { idx ->
-                val item = arr.getJSONObject(idx)
-                val rawRisk = item.optString("riskCategory", "NONE")
-                val risk = if (rawRisk == "NONE" || rawRisk.isBlank()) null else ApprovalRiskCategory.fromRaw(rawRisk)
-                AutonomousStep(
-                    index = idx,
-                    title = item.getString("title"),
-                    detail = item.getString("detail"),
-                    requiresApproval = item.optBoolean("requiresApproval", risk != null) || risk != null,
-                    riskCategory = risk,
-                    completed = false
+            val arr = obj.optJSONArray("steps")
+            val parsedSteps = if (arr != null) {
+                (0 until arr.length()).mapNotNull { idx ->
+                    val item = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val rawRisk = item.optString("riskCategory", "NONE").trim()
+                    val risk = if (rawRisk.equals("NONE", ignoreCase = true) || rawRisk.isBlank()) {
+                        null
+                    } else {
+                        ApprovalRiskCategory.fromRaw(rawRisk)
+                    }
+                    AutonomousStep(
+                        index = idx,
+                        title = item.optString("title").ifBlank { "Passaggio ${idx + 1}" },
+                        detail = item.optString("detail").ifBlank { goal },
+                        requiresApproval = item.optBoolean("requiresApproval", risk != null) || risk != null,
+                        riskCategory = risk,
+                        completed = false
+                    )
+                }
+            } else emptyList()
+            val steps = parsedSteps.ifEmpty {
+                listOf(
+                    AutonomousStep(
+                        index = 0,
+                        title = "Esecuzione obiettivo",
+                        detail = obj.optString("initialSummary").ifBlank { goal },
+                        requiresApproval = false,
+                        riskCategory = null,
+                        completed = false
+                    )
                 )
             }
 

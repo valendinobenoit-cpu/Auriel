@@ -98,7 +98,10 @@ import java.util.Locale
 
 import com.example.control.DeviceCapabilitiesSnapshot
 import com.example.model.AutonomousTask
+import com.example.model.CapturedInboxItem
 import com.example.model.EmployeeAuditEntry
+import com.example.model.FolderOrganizationSummary
+import com.example.model.GeneratedStudioArtifact
 import com.example.model.PendingApproval
 import com.example.model.ProactiveSuggestion
 import com.example.model.SocialPlatform
@@ -111,6 +114,7 @@ import com.example.model.WorkOverviewReport
 
 private enum class DashboardSection(val label: String) {
     BRIEFING("Briefing"),
+    INBOX("Posta & Messaggi"),
     AUTONOMOUS_WORK("Lavoro & Approva"),
     DOCUMENTS("Documenti"),
     VIDEO_SOCIAL("Video & Social"),
@@ -173,6 +177,24 @@ fun DashboardScreen(
     onShareSocialPost: (SocialPost) -> Unit = {},
     onDeleteSocialPost: (String) -> Unit = {},
     onOpenIdentitySettings: () -> Unit = {},
+    inboxItems: List<CapturedInboxItem> = emptyList(),
+    authorizedFolderUri: String = "",
+    autoOrganizeFolder: Boolean = false,
+    isOrganizingFolder: Boolean = false,
+    lastFolderSummary: FolderOrganizationSummary? = null,
+    isCreatingStudioArtifact: Boolean = false,
+    generatedArtifacts: List<GeneratedStudioArtifact> = emptyList(),
+    onReplyToInboxItem: (CapturedInboxItem, String) -> Unit = { _, _ -> },
+    onMarkAllInboxRead: () -> Unit = {},
+    onDeleteInboxItem: (String) -> Unit = {},
+    onSummarizeInboxAloud: () -> Unit = {},
+    onPickFolderUri: (Uri) -> Unit = {},
+    onToggleAutoOrganizeFolder: (Boolean) -> Unit = {},
+    onOrganizeFolderNow: () -> Unit = {},
+    onCreatePresentation: (String) -> Unit = {},
+    onCreateDocument: (String) -> Unit = {},
+    onOpenOrShareArtifact: (String, String, String) -> Unit = { _, _, _ -> },
+    onRunAutopilotNow: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -385,6 +407,17 @@ fun DashboardScreen(
                         }
                     }
 
+                    DashboardSection.INBOX -> {
+                        inboxMessagesListItems(
+                            inboxItems = inboxItems,
+                            isNotificationListenerActive = capabilities.notificationListenerActive,
+                            onReplyToItem = onReplyToInboxItem,
+                            onMarkAllRead = onMarkAllInboxRead,
+                            onDeleteItem = onDeleteInboxItem,
+                            onSummarizeAloud = onSummarizeInboxAloud
+                        )
+                    }
+
                     DashboardSection.AUTONOMOUS_WORK -> {
                         autonomousWorkListItems(
                             overview = workOverview,
@@ -406,7 +439,20 @@ fun DashboardScreen(
                             documents = workDocuments,
                             isAnalyzing = isAnalyzingDocument,
                             onPickDocumentUri = onPickDocumentUri,
-                            onDeleteDocument = onDeleteDocument
+                            onDeleteDocument = onDeleteDocument,
+                            authorizedFolderUri = authorizedFolderUri,
+                            autoOrganizeFolder = autoOrganizeFolder,
+                            isOrganizingFolder = isOrganizingFolder,
+                            lastFolderSummary = lastFolderSummary,
+                            isCreatingStudioArtifact = isCreatingStudioArtifact,
+                            generatedArtifacts = generatedArtifacts,
+                            onPickFolderUri = onPickFolderUri,
+                            onToggleAutoOrganizeFolder = onToggleAutoOrganizeFolder,
+                            onOrganizeFolderNow = onOrganizeFolderNow,
+                            onCreatePresentation = onCreatePresentation,
+                            onCreateDocument = onCreateDocument,
+                            onOpenOrShareArtifact = onOpenOrShareArtifact,
+                            onRunAutopilotNow = onRunAutopilotNow
                         )
                     }
 

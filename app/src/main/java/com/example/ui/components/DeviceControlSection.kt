@@ -63,6 +63,8 @@ fun DeviceControlAndBackgroundSection(
     wakeWordEnabled: Boolean,
     onToggleBackground: (enable: Boolean, enableWakeWord: Boolean) -> Unit,
     onRefreshCapabilities: () -> Unit,
+    autopilotEnabled: Boolean = true,
+    onToggleAutopilot: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -168,6 +170,24 @@ fun DeviceControlAndBackgroundSection(
             }
         }
 
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Autopilota silenzioso correlato", style = MaterialTheme.typography.bodyLarge, color = PureWhite)
+                Text("Collega posta, agenda e file quando non è occupato", style = MaterialTheme.typography.bodySmall, color = BrushedSilver)
+            }
+            Switch(
+                checked = autopilotEnabled,
+                onCheckedChange = onToggleAutopilot,
+                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBlack, checkedTrackColor = IceBlue),
+                modifier = Modifier.testTag("toggle_autopilot_switch")
+            )
+        }
+
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -242,6 +262,13 @@ fun DeviceControlAndBackgroundSection(
                 granted = false,
                 onClick = {
                     context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                }
+            )
+            CapabilityChip(
+                label = if (capabilities.notificationListenerActive) "Email & Messaggi OK" else "Lettura Email & Messaggi",
+                granted = capabilities.notificationListenerActive,
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 }
             )
             CapabilityChip(

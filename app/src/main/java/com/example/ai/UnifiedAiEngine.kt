@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 
 private const val TAG = "UnifiedAiEngine"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -83,6 +84,10 @@ class UnifiedAiEngine(
         return freeLlmClient.testModelsEndpoint(baseUrl, apiKey)
     }
 
+    suspend fun discoverFreeLlmServer(apiKey: String = ""): Result<Pair<String, List<String>>> {
+        return freeLlmClient.discoverLocalServer(apiKey = apiKey)
+    }
+
     suspend fun generateStructuredJson(
         systemPrompt: String,
         userPrompt: String,
@@ -111,17 +116,49 @@ class UnifiedAiEngine(
                 maxTokens = maxOutputTokens.coerceAtMost(4096)
             )
             if (freeRes.isSuccess) {
-                val res = freeRes.getOrThrow()
-                _telemetry.update {
-                    it.copy(
-                        totalRequests = it.totalRequests + 1,
-                        totalEstimatedTokens = it.totalEstimatedTokens + res.totalTokens,
-                        freeLlmRequests = it.freeLlmRequests + 1,
-                        lastProviderLabel = "FreeLLMAPI (${res.modelUsed})",
-                        lastFallbackNotice = null
+                var res = freeRes.getOrThrow()
+                var isValidJson = runCatching { JSONObject(res.content) }.isSuccess
+                if (!isValidJson) {
+                    val repairRes = freeLlmClient.chatCompletion(
+                        config = currentCfg,
+                        systemPrompt = "Sei un convertitore JSON rigoroso. Restituisci SOLO un oggetto JSON valido senza testo aggiuntivo.",
+                        userPrompt = buildString {
+                            append("Converti questa risposta in un oggetto JSON valido")
+                            if (jsonExampleHint.isNotBlank()) append(" seguendo questa struttura: $jsonExampleHint")
+                            append(":\n\n")
+                            append(res.content.take(3000))
+                        },
+                        expectJsonObject = true,
+                        maxTokens = maxOutputTokens.coerceAtMost(4096)
                     )
+                    if (repairRes.isSuccess) {
+                        val candidate = repairRes.getOrThrow()
+                        if (runCatching { JSONObject(candidate.content) }.isSuccess) {
+                            res = candidate.copy(totalTokens = res.totalTokens + candidate.totalTokens)
+                            isValidJson = true
+                        }
+                    }
                 }
-                return Result.success(res.content)
+                if (isValidJson) {
+                    _telemetry.update {
+                        it.copy(
+                            totalRequests = it.totalRequests + 1,
+                            totalEstimatedTokens = it.totalEstimatedTokens + res.totalTokens,
+                            freeLlmRequests = it.freeLlmRequests + 1,
+                            lastProviderLabel = "FreeLLMAPI (${res.modelUsed})",
+                            lastFallbackNotice = null
+                        )
+                    }
+                    return Result.success(res.content)
+                } else if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
+                    return Result.failure(
+                        IllegalStateException("Il modello FreeLLMAPI non ha prodotto un JSON valido. Riprova o seleziona 'auto' in FreeLLMAPI.")
+                    )
+                } else {
+                    _telemetry.update {
+                        it.copy(lastFallbackNotice = "Risposta FreeLLMAPI non JSON → failover automatico su Firebase AI Logic")
+                    }
+                }
             } else {
                 val reason = freeRes.exceptionOrNull()?.localizedMessage ?: "Connessione non riuscita"
                 Log.w(TAG, "FreeLLMAPI call failed: $reason")

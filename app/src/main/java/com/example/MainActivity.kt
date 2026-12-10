@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,10 +59,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.BackgroundControlConfig
 import com.example.ai.ButlerAiRepository
 import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.MarkMultiAgentEngine
 import com.example.ai.UnifiedAiEngine
+import kotlinx.coroutines.launch
 import com.example.alarm.ButlerAlarmScheduler
 import com.example.data.ButlerRepository
 import com.example.data.EmployeeRepository
@@ -167,6 +170,8 @@ private fun MainButlerShell(
 ) {
     val context = LocalContext.current
     val sharedUnifiedAi = remember(currentUserId) { UnifiedAiEngine() }
+    val sharedPrefsStore = remember(context) { IntegrationsPreferencesStore(context.applicationContext) }
+    val appScope = rememberCoroutineScope()
 
     val viewModel: ButlerViewModel = viewModel(
         key = "butler_$currentUserId",
@@ -223,6 +228,7 @@ private fun MainButlerShell(
     )
 
     var selectedTab by remember { mutableStateOf(AurelTab.CORE) }
+    var requestedMarkSection by remember { mutableStateOf<com.example.ui.screens.MarkSection?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
@@ -276,11 +282,25 @@ private fun MainButlerShell(
     val empSocialState by employeeViewModel.socialPostsState.collectAsStateWithLifecycle()
     val empProactiveState by employeeViewModel.proactiveState.collectAsStateWithLifecycle()
     val empAuditState by employeeViewModel.auditLogsState.collectAsStateWithLifecycle()
+    val empInboxState by employeeViewModel.inboxItemsState.collectAsStateWithLifecycle()
     val isRunningAutonomous by employeeViewModel.isRunningAutonomous.collectAsStateWithLifecycle()
     val isAnalyzingDocument by employeeViewModel.isAnalyzingDocument.collectAsStateWithLifecycle()
     val isProcessingVideo by employeeViewModel.isProcessingVideo.collectAsStateWithLifecycle()
+    val isOrganizingFolder by employeeViewModel.isOrganizingFolder.collectAsStateWithLifecycle()
+    val isCreatingStudioArtifact by employeeViewModel.isCreatingStudioArtifact.collectAsStateWithLifecycle()
     val selectedVideoMeta by employeeViewModel.selectedVideoMeta.collectAsStateWithLifecycle()
+    val lastFolderSummary by employeeViewModel.lastFolderSummary.collectAsStateWithLifecycle()
+    val generatedArtifacts by employeeViewModel.generatedArtifacts.collectAsStateWithLifecycle()
     val employeeBanner by employeeViewModel.employeeBanner.collectAsStateWithLifecycle()
+    val bgControlConfig by sharedPrefsStore.backgroundControlConfig.collectAsStateWithLifecycle(
+        initialValue = BackgroundControlConfig()
+    )
+
+    LaunchedEffect(sharedPrefsStore, sharedUnifiedAi) {
+        sharedPrefsStore.freeLlmConfig.collect { cfg ->
+            sharedUnifiedAi.updateConfig(cfg)
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.updateConnectivity(context)
@@ -305,8 +325,10 @@ private fun MainButlerShell(
         }
     }
 
-    LaunchedEffect(isRunningPipeline, isRunningAutonomous) {
-        viewModel.setExternalExecuting(isRunningPipeline || isRunningAutonomous)
+    LaunchedEffect(isRunningPipeline, isRunningAutonomous, isOrganizingFolder, isCreatingStudioArtifact) {
+        viewModel.setExternalExecuting(
+            isRunningPipeline || isRunningAutonomous || isOrganizingFolder || isCreatingStudioArtifact
+        )
     }
 
     LaunchedEffect(pendingWakeAlarm) {
@@ -380,14 +402,16 @@ private fun MainButlerShell(
     val empSocial = (empSocialState as? StreamState.Success)?.data.orEmpty()
     val empProactive = (empProactiveState as? StreamState.Success)?.data.orEmpty()
     val empAudit = (empAuditState as? StreamState.Success)?.data.orEmpty()
+    val empInbox = (empInboxState as? StreamState.Success)?.data.orEmpty()
 
     val sharedEmployeeContextSummary = remember(
-        profile, memories, agendaItems, markLeads, markDeals, empDocs, empVideos
+        profile, memories, agendaItems, markLeads, markDeals, empDocs, empVideos, empInbox
     ) {
         buildString {
             appendLine("Città: ${profile?.cityName ?: "Milano"}")
             if (memories.isNotEmpty()) appendLine("Memorie: ${memories.take(6).joinToString("; ") { it.content }}")
             if (agendaItems.isNotEmpty()) appendLine("Agenda: ${agendaItems.filter { !it.completed }.take(5).joinToString("; ") { it.title }}")
+            if (empInbox.isNotEmpty()) appendLine("Posta/Messaggi: ${empInbox.take(4).joinToString("; ") { "${it.sender}: ${it.bodyPreview.take(60)}" }}")
             if (markLeads.isNotEmpty()) appendLine("Clienti/Lead: ${markLeads.take(5).joinToString(", ") { it.companyName }}")
             if (markDeals.isNotEmpty()) appendLine("Trattative: ${markDeals.take(4).joinToString(", ") { "${it.companyName} (€${it.estimatedValueEur})" }}")
             if (empDocs.isNotEmpty()) appendLine("Documenti: ${empDocs.take(4).joinToString(", ") { it.title }}")
@@ -395,14 +419,15 @@ private fun MainButlerShell(
         }
     }
 
-    LaunchedEffect(empTasks, empApprovals, empDocs, empVideos, empSocial, markLeads) {
+    LaunchedEffect(empTasks, empApprovals, empDocs, empVideos, empSocial, markLeads, empInbox) {
         viewModel.employeeContextSnapshot = EmployeeAiContextSnapshot(
             activeTasks = empTasks,
             pendingApprovals = empApprovals.filter { it.status == ApprovalDecisionStatus.PENDING.name },
             recentDocuments = empDocs,
             recentVideos = empVideos,
             recentSocialPosts = empSocial,
-            leadNamesSummary = markLeads.take(8).joinToString(", ") { "${it.companyName} (${it.category})" }
+            leadNamesSummary = markLeads.take(8).joinToString(", ") { "${it.companyName} (${it.category})" },
+            recentInbox = empInbox
         )
     }
 
@@ -412,7 +437,7 @@ private fun MainButlerShell(
         }
     }
 
-    LaunchedEffect(sharedEmployeeContextSummary) {
+    LaunchedEffect(sharedEmployeeContextSummary, bgControlConfig.authorizedFolderUri) {
         viewModel.onStartAutonomousGoal = { goal ->
             employeeViewModel.startAutonomousGoal(goal, sharedEmployeeContextSummary)
         }
@@ -425,6 +450,31 @@ private fun MainButlerShell(
                 topic = topic,
                 videoProject = empVideos.firstOrNull(),
                 contextSummary = sharedEmployeeContextSummary
+            )
+        }
+        viewModel.onReadInboxRequested = {
+            employeeViewModel.markAllInboxRead()
+        }
+        viewModel.onReplyInboxRequested = { target, message, channelHint ->
+            employeeViewModel.replyByTargetName(context, target, message, channelHint)
+        }
+        viewModel.onOrganizeFolderRequested = {
+            employeeViewModel.organizeAuthorizedFolder(context, bgControlConfig.authorizedFolderUri)
+        }
+        viewModel.onCreatePresentationRequested = { topic ->
+            employeeViewModel.createPresentation(context, topic, sharedEmployeeContextSummary)
+        }
+        viewModel.onCreateDocumentRequested = { topic ->
+            employeeViewModel.createDocument(context, topic, sharedEmployeeContextSummary)
+        }
+        viewModel.onRunAutopilotRequested = {
+            val db = AppDatabase.getInstance(context.applicationContext)
+            employeeViewModel.runCorrelatedAutopilot(
+                context = context,
+                butlerRepo = ButlerRepository(db),
+                markRepo = MarkCrmRepository(db),
+                liveIntel = LiveIntelRepository(),
+                prefsStore = sharedPrefsStore
             )
         }
     }
@@ -642,7 +692,56 @@ private fun MainButlerShell(
                                 },
                                 onShareSocialPost = { post -> employeeViewModel.approveAndShareSocialPost(context, post) },
                                 onDeleteSocialPost = { id -> employeeViewModel.deleteSocialPost(id) },
-                                onOpenIdentitySettings = { selectedTab = AurelTab.IDENTITY }
+                                onOpenIdentitySettings = { selectedTab = AurelTab.IDENTITY },
+                                inboxItems = empInbox,
+                                authorizedFolderUri = bgControlConfig.authorizedFolderUri,
+                                autoOrganizeFolder = bgControlConfig.autoOrganizeFolder,
+                                isOrganizingFolder = isOrganizingFolder,
+                                lastFolderSummary = lastFolderSummary,
+                                isCreatingStudioArtifact = isCreatingStudioArtifact,
+                                generatedArtifacts = generatedArtifacts,
+                                onReplyToInboxItem = { item, replyText ->
+                                    employeeViewModel.replyToInboxItem(context, item, replyText)
+                                },
+                                onMarkAllInboxRead = { employeeViewModel.markAllInboxRead() },
+                                onDeleteInboxItem = { id -> employeeViewModel.deleteInboxItem(id) },
+                                onSummarizeInboxAloud = {
+                                    selectedTab = AurelTab.CORE
+                                    viewModel.submitUserQuery(
+                                        "Leggimi e riassumi con calma le mie email e i messaggi di oggi.",
+                                        speakReply = true
+                                    )
+                                },
+                                onPickFolderUri = { uri ->
+                                    employeeViewModel.setAuthorizedFolderUri(context, sharedPrefsStore, uri)
+                                },
+                                onToggleAutoOrganizeFolder = { enable ->
+                                    appScope.launch {
+                                        sharedPrefsStore.saveAutopilotAndFolderConfig(autoOrganizeFolder = enable)
+                                    }
+                                },
+                                onOrganizeFolderNow = {
+                                    employeeViewModel.organizeAuthorizedFolder(context, bgControlConfig.authorizedFolderUri)
+                                },
+                                onCreatePresentation = { topic ->
+                                    employeeViewModel.createPresentation(context, topic, sharedEmployeeContextSummary)
+                                },
+                                onCreateDocument = { topic ->
+                                    employeeViewModel.createDocument(context, topic, sharedEmployeeContextSummary)
+                                },
+                                onOpenOrShareArtifact = { path, mime, title ->
+                                    employeeViewModel.openOrShareArtifact(context, path, mime, title)
+                                },
+                                onRunAutopilotNow = {
+                                    val db = AppDatabase.getInstance(context.applicationContext)
+                                    employeeViewModel.runCorrelatedAutopilot(
+                                        context = context,
+                                        butlerRepo = ButlerRepository(db),
+                                        markRepo = MarkCrmRepository(db),
+                                        liveIntel = LiveIntelRepository(),
+                                        prefsStore = sharedPrefsStore
+                                    )
+                                }
                             )
 
                             AurelTab.MARK -> MarkAiScreen(
@@ -675,7 +774,10 @@ private fun MainButlerShell(
                                 onDeleteLead = { id -> markViewModel.deleteLead(id) },
                                 onSaveFreeLlm = { cfg -> markViewModel.saveFreeLlmSettings(cfg) },
                                 onTestFreeLlm = { url, key -> markViewModel.testFreeLlmConnection(url, key) },
-                                onSaveConnectors = { cfg -> markViewModel.saveConnectorSettings(cfg, context) }
+                                onSaveConnectors = { cfg -> markViewModel.saveConnectorSettings(cfg, context) },
+                                onAutoDiscoverFreeLlm = { key -> markViewModel.autoDiscoverAndSaveFreeLlm(key) },
+                                requestedSection = requestedMarkSection,
+                                onConsumedRequestedSection = { requestedMarkSection = null }
                             )
 
                             AurelTab.ALARM -> WakeAlarmScreen(
@@ -706,7 +808,10 @@ private fun MainButlerShell(
                                 isOnline = isOnline,
                                 speechSupported = viewModel.voiceEngine.isSpeechRecognitionSupported,
                                 activeAiProvider = aiTelemetry.lastProviderLabel,
-                                onOpenFreeLlmConfig = { selectedTab = AurelTab.MARK },
+                                onOpenFreeLlmConfig = {
+                                    requestedMarkSection = com.example.ui.screens.MarkSection.CONNECTORS
+                                    selectedTab = AurelTab.MARK
+                                },
                                 onUpdateProfile = { hon, vg, cont, wwEn, ww, city, ints, prov, num, consent ->
                                     viewModel.updateProfileSettings(
                                         hon, vg, cont, wwEn, ww, city, ints, prov, num, consent
@@ -720,7 +825,13 @@ private fun MainButlerShell(
                                 onToggleBackground = { enable, wake ->
                                     viewModel.toggleAlwaysOnBackground(context, enable, wake)
                                 },
-                                onRefreshCapabilities = { viewModel.refreshCapabilities(context) }
+                                onRefreshCapabilities = { viewModel.refreshCapabilities(context) },
+                                autopilotEnabled = bgControlConfig.autopilotEnabled,
+                                onToggleAutopilot = { enable ->
+                                    appScope.launch {
+                                        sharedPrefsStore.saveAutopilotAndFolderConfig(autopilotEnabled = enable)
+                                    }
+                                }
                             )
                         }
                     }

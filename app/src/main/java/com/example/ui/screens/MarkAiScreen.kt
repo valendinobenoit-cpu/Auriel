@@ -118,10 +118,19 @@ fun MarkAiScreen(
     onSaveFreeLlm: (FreeLlmConfig) -> Unit,
     onTestFreeLlm: (String, String) -> Unit,
     onSaveConnectors: (MarkConnectorConfig) -> Unit,
+    onAutoDiscoverFreeLlm: (String) -> Unit = {},
+    requestedSection: MarkSection? = null,
+    onConsumedRequestedSection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var selectedSection by remember { mutableStateOf(MarkSection.OVERVIEW) }
+    var selectedSection by remember { mutableStateOf(requestedSection ?: MarkSection.OVERVIEW) }
+    androidx.compose.runtime.LaunchedEffect(requestedSection) {
+        if (requestedSection != null) {
+            selectedSection = requestedSection
+            onConsumedRequestedSection()
+        }
+    }
     var targetQuery by remember { mutableStateOf("") }
     var offerContext by remember {
         mutableStateOf("Sponsorizzazioni e partnership digitali AI & Tech in Italia")
@@ -381,7 +390,8 @@ fun MarkAiScreen(
                         freeLlmTestStatus = freeLlmTestStatus,
                         onSaveFreeLlm = onSaveFreeLlm,
                         onTestFreeLlm = onTestFreeLlm,
-                        onSaveConnectors = onSaveConnectors
+                        onSaveConnectors = onSaveConnectors,
+                        onAutoDiscoverFreeLlm = onAutoDiscoverFreeLlm
                     )
                 }
             }

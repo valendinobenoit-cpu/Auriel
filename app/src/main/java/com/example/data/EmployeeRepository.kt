@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.data.local.AppDatabase
 import com.example.data.local.AutonomousTaskEntity
+import com.example.data.local.CapturedInboxItemEntity
 import com.example.data.local.EmployeeAuditLogEntity
 import com.example.data.local.EmployeeLocalDao
 import com.example.data.local.PendingApprovalEntity
@@ -11,6 +12,7 @@ import com.example.data.local.VideoProjectEntity
 import com.example.data.local.WorkDocumentEntity
 import com.example.model.ApprovalDecisionStatus
 import com.example.model.AutonomousTask
+import com.example.model.CapturedInboxItem
 import com.example.model.EmployeeAuditEntry
 import com.example.model.PendingApproval
 import com.example.model.ProactiveSuggestion
@@ -46,6 +48,9 @@ class EmployeeRepository(
 
     fun observeAuditLogs(userId: String): Flow<List<EmployeeAuditEntry>> =
         dao.observeAuditLogs(userId).map { list -> list.map { it.toDomain() } }
+
+    fun observeInboxItems(userId: String): Flow<List<CapturedInboxItem>> =
+        dao.observeInboxItems(userId).map { list -> list.map { it.toDomain() } }
 
     suspend fun saveTask(task: AutonomousTask): String {
         val id = task.id.ifBlank { UUID.randomUUID().toString() }
@@ -233,5 +238,39 @@ class EmployeeRepository(
                 createdAtEpochMs = System.currentTimeMillis()
             )
         )
+    }
+
+    suspend fun saveInboxItem(item: CapturedInboxItem): String {
+        val id = item.id.ifBlank { UUID.randomUUID().toString() }
+        dao.upsertInboxItem(
+            CapturedInboxItemEntity(
+                id = id,
+                userId = item.userId,
+                sourceApp = item.sourceApp.take(80),
+                packageName = item.packageName.take(120),
+                channel = item.channel,
+                sender = item.sender.take(120),
+                title = item.title.take(200),
+                bodyPreview = item.bodyPreview.take(1000),
+                canDirectReply = item.canDirectReply,
+                replyKey = item.replyKey,
+                replied = item.replied,
+                readByAurel = item.readByAurel,
+                receivedAtEpochMs = if (item.receivedAtEpochMs > 0L) item.receivedAtEpochMs else System.currentTimeMillis()
+            )
+        )
+        return id
+    }
+
+    suspend fun markAllInboxRead(userId: String) {
+        dao.markAllInboxRead(userId)
+    }
+
+    suspend fun markInboxReplied(userId: String, itemId: String) {
+        dao.markInboxReplied(userId, itemId)
+    }
+
+    suspend fun deleteInboxItem(userId: String, itemId: String) {
+        dao.deleteInboxItem(userId, itemId)
     }
 }

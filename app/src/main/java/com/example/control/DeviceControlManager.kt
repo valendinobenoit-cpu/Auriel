@@ -30,6 +30,7 @@ data class DeviceCapabilitiesSnapshot(
     val writeSettingsGranted: Boolean = false,
     val dndPolicyGranted: Boolean = false,
     val accessibilityActive: Boolean = false,
+    val notificationListenerActive: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val backgroundServiceRunning: Boolean = false
 )
@@ -71,6 +72,7 @@ object DeviceControlManager {
             writeSettingsGranted = writeSettings,
             dndPolicyGranted = dnd,
             accessibilityActive = AurelAccessibilityService.isConnected(),
+            notificationListenerActive = com.example.background.AurelNotificationListenerService.isConnected(context),
             batteryOptimizationIgnored = batteryIgnored,
             backgroundServiceRunning = backgroundServiceRunning
         )
@@ -116,6 +118,12 @@ object DeviceControlManager {
             ButlerActionType.ADD_TASK,
             ButlerActionType.SAVE_MEMORY,
             ButlerActionType.GENERATE_BRIEFING,
+            ButlerActionType.READ_INBOX,
+            ButlerActionType.REPLY_INBOX,
+            ButlerActionType.ORGANIZE_FOLDER,
+            ButlerActionType.CREATE_PRESENTATION,
+            ButlerActionType.CREATE_DOCUMENT,
+            ButlerActionType.RUN_AUTOPILOT,
             ButlerActionType.START_AUTONOMOUS_GOAL,
             ButlerActionType.PROACTIVE_CHECK,
             ButlerActionType.CREATE_SOCIAL_DRAFT -> DeviceActionResult(
@@ -237,9 +245,11 @@ object DeviceControlManager {
 
         val launch = pm.getLaunchIntentForPackage(exactOrContains.activityInfo.packageName)
             ?: return DeviceActionResult(true, false, "Impossibile avviare ${exactOrContains.loadLabel(pm)}.")
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(launch)
-        return DeviceActionResult(true, true, "Apro ${exactOrContains.loadLabel(pm)}.")
+        return if (openActivitySafe(context, launch)) {
+            DeviceActionResult(true, true, "Apro ${exactOrContains.loadLabel(pm)}.")
+        } else {
+            DeviceActionResult(true, false, "Impossibile avviare ${exactOrContains.loadLabel(pm)}.")
+        }
     }
 
     fun callContactOrNumber(context: Context, target: String): DeviceActionResult {
