@@ -17,29 +17,60 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+      - name: Configura Android SDK e accetta licenze
+        uses: android-actions/setup-android@v3
+      - name: Installa piattaforma SDK 36 e Build Tools
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_ROOT/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_ROOT/licenses/android-sdk-preview-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_ROOT/licenses/google-gdk-license"
+          SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            chmod +x "$SDKMANAGER" || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36.1" "build-tools;36.0.0" || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" || true
+          fi
       - name: Ripristina debug keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          rm -f debug.keystore
+          if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore || true
+          fi
+          if [ ! -s debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+            rm -f debug.keystore
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
       - name: Verifica configurazione Secrets e FreeLLMAPI
         run: |
-          if [ ! -f .env.example ]; then
-            touch .env.example
-          fi
-      - name: Accetta licenze Android SDK
-        run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          if [ ! -s .env.example ]; then
+            printf '%s\n' \
+              'CEREBRAS_API_KEY=UNSET' \
+              'COHERE_API_KEY=UNSET' \
+              'DEEPSEEK_API_KEY=UNSET' \
+              'FIREWORKS_API_KEY=UNSET' \
+              'FREELMMAPI_API_KEY=UNSET' \
+              'FREELMMAPI_BASE_URL=UNSET' \
+              'GITHUB_MODELS_TOKEN=UNSET' \
+              'GROQ_API_KEY=UNSET' \
+              'HUGGINGFACE_API_KEY=UNSET' \
+              'MISTRAL_API_KEY=UNSET' \
+              'NVIDIA_API_KEY=UNSET' \
+              'OPENROUTER_API_KEY=UNSET' \
+              'SAMBANOVA_API_KEY=UNSET' \
+              'TOGETHER_API_KEY=UNSET' > .env.example
           fi
       - name: Dai permessi a Gradle
         run: chmod +x gradlew
       - name: Compila APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: >
+          ./gradlew assembleDebug
+          --no-daemon
+          --no-configuration-cache
+          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          -Dorg.gradle.workers.max=2
+          --stacktrace
       - name: Prepara APK rinominato
         run: cp app/build/outputs/apk/debug/app-debug.apk Aurel-AI-Butler.apk
       - name: Salva APK come Artifact
