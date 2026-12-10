@@ -3,6 +3,7 @@ name: Crea APK
 on:
   push:
     branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -13,13 +14,22 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - name: Ripristina debug keystore
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+      - name: Accetta licenze Android SDK
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
       - name: Dai permessi a Gradle
         run: chmod +x gradlew
       - name: Compila APK
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --no-daemon
       - name: Salva APK
         uses: actions/upload-artifact@v4
         with:
           name: app-pronta
           path: app/build/outputs/apk/debug/app-debug.apk
-
