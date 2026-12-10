@@ -17,21 +17,41 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-      - name: Configura Android SDK e accetta licenze
-        uses: android-actions/setup-android@v3
-      - name: Installa piattaforma SDK 36 e Build Tools
+      - name: Configura Android SDK e installa piattaforma 36.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          if [ ! -w "$SDK_ROOT" ] && command -v sudo >/dev/null 2>&1; then
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_ROOT"
+          fi
+
           mkdir -p "$SDK_ROOT/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_ROOT/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_ROOT/licenses/android-sdk-preview-license"
           printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_ROOT/licenses/google-gdk-license"
-          SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)
-          if [ -n "$SDKMANAGER" ]; then
-            chmod +x "$SDKMANAGER" || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36.1" "build-tools;36.0.0" || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" || true
+
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager non trovato in $SDK_ROOT"
+            exit 1
+          fi
+
+          chmod +x "$SDKMANAGER" || true
+          echo "Using sdkmanager: $SDKMANAGER"
+          (yes 2>/dev/null || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          if [ ! -d "$SDK_ROOT/platforms/android-36.1" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;36.0.0" "platforms;android-36.1" || \
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;36.0.0" "platforms;android-36"
+          fi
+          ls -1 "$SDK_ROOT/platforms"
       - name: Ripristina debug keystore
         run: |
           rm -f debug.keystore
@@ -68,7 +88,8 @@ jobs:
           ./gradlew assembleDebug
           --no-daemon
           --no-configuration-cache
-          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          --no-build-cache
+          -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
           -Dorg.gradle.workers.max=2
           --stacktrace
       - name: Prepara APK rinominato
