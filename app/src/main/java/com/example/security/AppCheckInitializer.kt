@@ -17,8 +17,21 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
+        val googleAppIdRes = context.resources.getIdentifier(
+            "google_app_id",
+            "string",
+            context.packageName
+        )
+        if (googleAppIdRes == 0) {
+            Log.w(TAG, "google_app_id resource missing; Firebase disabled (using FreeLLMAPI).")
+            return
+        }
         if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+            val initialized = FirebaseApp.initializeApp(context)
+            if (initialized == null && FirebaseApp.getApps(context).isEmpty()) {
+                Log.w(TAG, "FirebaseApp could not initialize; Firebase disabled.")
+                return
+            }
         }
 
         if (BuildConfig.DEBUG) {

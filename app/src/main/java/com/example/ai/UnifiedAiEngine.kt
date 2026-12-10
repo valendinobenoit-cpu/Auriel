@@ -54,16 +54,31 @@ data class AiTelemetrySnapshot(
 class UnifiedAiEngine(
     private val freeLlmClient: FreeLlmApiClient = FreeLlmApiClient()
 ) {
+    private var onAutoConfigured: ((FreeLlmConfig) -> Unit)? = null
+    @Volatile
+    private var triedSilentAutoDiscovery = false
+
+    fun setOnAutoConfigured(callback: (FreeLlmConfig) -> Unit) {
+        onAutoConfigured = callback
+    }
+
+    private fun isFirebaseReady(): Boolean =
+        runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess
+
+    private fun resolveProviderLabel(cfg: FreeLlmConfig): String = when {
+        cfg.routingMode == AiRoutingMode.FIREBASE_ONLY ->
+            if (isFirebaseReady()) "Firebase AI Logic" else "Firebase non disponibile (usa FreeLLMAPI)"
+        cfg.isFreeLlmConfigured -> "FreeLLMAPI (${cfg.modelId})"
+        isFirebaseReady() -> "Firebase AI Logic"
+        else -> "FreeLLMAPI da configurare"
+    }
+
     private val _config = MutableStateFlow(FreeLlmConfig())
     val config: StateFlow<FreeLlmConfig> = _config.asStateFlow()
 
     private val _telemetry = MutableStateFlow(
         AiTelemetrySnapshot(
-            lastProviderLabel = if (_config.value.isFreeLlmConfigured && _config.value.routingMode != AiRoutingMode.FIREBASE_ONLY) {
-                "FreeLLMAPI (${_config.value.modelId})"
-            } else {
-                "Firebase AI Logic"
-            }
+            lastProviderLabel = resolveProviderLabel(_config.value)
         )
     )
     val telemetry: StateFlow<AiTelemetrySnapshot> = _telemetry.asStateFlow()
@@ -71,12 +86,7 @@ class UnifiedAiEngine(
     fun updateConfig(newConfig: FreeLlmConfig) {
         _config.value = newConfig
         _telemetry.update {
-            val label = when {
-                newConfig.routingMode == AiRoutingMode.FIREBASE_ONLY -> "Firebase AI Logic"
-                newConfig.isFreeLlmConfigured -> "FreeLLMAPI (${newConfig.modelId})"
-                else -> "Firebase AI Logic"
-            }
-            it.copy(lastProviderLabel = label)
+            it.copy(lastProviderLabel = resolveProviderLabel(newConfig))
         }
     }
 
@@ -96,7 +106,30 @@ class UnifiedAiEngine(
         maxOutputTokens: Int = 4096,
         jsonExampleHint: String = ""
     ): Result<String> {
-        val currentCfg = _config.value
+        var currentCfg = _config.value
+
+        // 0. If FreeLLMAPI is not configured yet, silently try auto-discovery once on local/Wi-Fi :3001
+        if (currentCfg.routingMode != AiRoutingMode.FIREBASE_ONLY &&
+            !currentCfg.isFreeLlmConfigured &&
+            !triedSilentAutoDiscovery
+        ) {
+            triedSilentAutoDiscovery = true
+            val discovered = freeLlmClient.discoverLocalServer(apiKey = currentCfg.apiKey)
+            if (discovered.isSuccess) {
+                val (discoveredUrl, models) = discovered.getOrThrow()
+                val autoCfg = currentCfg.copy(
+                    baseUrl = discoveredUrl,
+                    modelId = currentCfg.modelId.takeIf { it.isNotBlank() && it != "auto" }
+                        ?: models.firstOrNull()
+                        ?: "auto",
+                    lastDiscoveredModels = models,
+                    lastConnectionOk = true
+                )
+                updateConfig(autoCfg)
+                onAutoConfigured?.invoke(autoCfg)
+                currentCfg = autoCfg
+            }
+        }
 
         // 1. Try FreeLLMAPI (tashfeenahmed/freellmapi) first if selected and configured
         if (currentCfg.routingMode != AiRoutingMode.FIREBASE_ONLY && currentCfg.isFreeLlmConfigured) {
@@ -177,7 +210,15 @@ class UnifiedAiEngine(
             )
         }
 
-        // 2. Firebase AI Logic primary + fallback (keyless via App Check)
+        // 2. Firebase AI Logic primary + fallback (only if FirebaseApp is initialized in this APK)
+        if (!isFirebaseReady()) {
+            return Result.failure(
+                IllegalStateException(
+                    "FreeLLMAPI non è ancora collegato. Avvia freellmapi (porta 3001) sul PC o su Termux, poi apri Mark AI → Connettori e premi 'Rileva e Configura Auto'."
+                )
+            )
+        }
+
         return runFirebaseWithFallback(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -245,7 +286,18 @@ class UnifiedAiEngine(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI Logic failure", e)
-            Result.failure(e)
+            val rawMsg = e.message.orEmpty()
+            if (rawMsg.contains("FirebaseApp", ignoreCase = true) ||
+                rawMsg.contains("App Check", ignoreCase = true)
+            ) {
+                Result.failure(
+                    IllegalStateException(
+                        "FreeLLMAPI non collegato e fallback Firebase non disponibile in questa build. Apri Mark AI → Connettori per collegare FreeLLMAPI."
+                    )
+                )
+            } else {
+                Result.failure(e)
+            }
         }
     }
 

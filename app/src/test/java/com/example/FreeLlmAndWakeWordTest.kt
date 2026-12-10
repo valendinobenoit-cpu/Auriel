@@ -174,4 +174,23 @@ class FreeLlmAndWakeWordTest {
         assertTrue(candidates.contains("http://192.168.1.25:3001/v1"))
         assertTrue(!candidates.contains("http://192.168.1.42:3001/v1"))
     }
+
+    @Test
+    fun `unified ai returns clear italian FreeLLMAPI guidance when FirebaseApp is uninitialized`() = runTest {
+        com.google.firebase.FirebaseApp.clearInstancesForTest()
+        val engine = com.example.ai.UnifiedAiEngine()
+        assertEquals("FreeLLMAPI da configurare", engine.telemetry.value.lastProviderLabel)
+
+        val res = engine.generateStructuredJson(
+            systemPrompt = "Test",
+            userPrompt = "Ciao",
+            firebaseSchema = com.google.firebase.ai.type.Schema.obj(
+                properties = mapOf("spokenReply" to com.google.firebase.ai.type.Schema.string())
+            )
+        )
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Expected Italian FreeLLMAPI prompt, got: $msg", msg.contains("FreeLLMAPI"))
+        assertTrue("Must never leak raw FirebaseApp error, got: $msg", !msg.contains("FirebaseApp"))
+    }
 }

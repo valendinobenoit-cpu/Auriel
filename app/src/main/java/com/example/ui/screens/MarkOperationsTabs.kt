@@ -360,11 +360,14 @@ private fun FreeLlmConfigPanel(
             color = BrushedSilver
         )
         Spacer(Modifier.height(8.dp))
+        val hasFirebase = remember { runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess }
         SectionBadge(
             label = if (initial.isFreeLlmConfigured) {
                 if (initial.lastConnectionOk) "FreeLLMAPI Attivo • ${initial.modelId}" else "Endpoint salvato • ${initial.baseUrl}"
-            } else {
+            } else if (hasFirebase) {
                 "FreeLLMAPI non configurato — attivo Firebase AI Logic"
+            } else {
+                "FreeLLMAPI da collegare — premi Rileva Auto o inserisci URL"
             },
             accent = if (initial.lastConnectionOk) EmeraldVerified else AmberForecast
         )

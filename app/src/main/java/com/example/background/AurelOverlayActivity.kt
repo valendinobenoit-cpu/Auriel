@@ -149,7 +149,10 @@ private fun AurelFloatingAssistantSheet(
     val aiRepository = remember { ButlerAiRepository(unifiedAi) }
     val aiTelemetry by unifiedAi.telemetry.collectAsStateWithLifecycle()
 
-    LaunchedEffect(prefsStore) {
+    LaunchedEffect(prefsStore, unifiedAi) {
+        unifiedAi.setOnAutoConfigured { cfg ->
+            scope.launch { prefsStore.saveFreeLlmConfig(cfg) }
+        }
         prefsStore.freeLlmConfig.collect { cfg ->
             unifiedAi.updateConfig(cfg)
         }

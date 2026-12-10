@@ -96,6 +96,9 @@ class AurelBackgroundService : Service() {
         ensureChannel()
 
         // Always keep background UnifiedAiEngine synced with FreeLLMAPI settings
+        unifiedAi.setOnAutoConfigured { cfg ->
+            serviceScope.launch { prefsStore.saveFreeLlmConfig(cfg) }
+        }
         serviceScope.launch {
             prefsStore.freeLlmConfig.collect { cfg ->
                 unifiedAi.updateConfig(cfg)

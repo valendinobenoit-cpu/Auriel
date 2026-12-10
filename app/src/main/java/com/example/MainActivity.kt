@@ -37,8 +37,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -297,8 +301,33 @@ private fun MainButlerShell(
     )
 
     LaunchedEffect(sharedPrefsStore, sharedUnifiedAi) {
+        sharedUnifiedAi.setOnAutoConfigured { cfg ->
+            appScope.launch { sharedPrefsStore.saveFreeLlmConfig(cfg) }
+        }
+        var startupDiscoveryTried = false
         sharedPrefsStore.freeLlmConfig.collect { cfg ->
             sharedUnifiedAi.updateConfig(cfg)
+            if (!startupDiscoveryTried &&
+                !cfg.isFreeLlmConfigured &&
+                cfg.routingMode != com.example.ai.AiRoutingMode.FIREBASE_ONLY
+            ) {
+                startupDiscoveryTried = true
+                appScope.launch {
+                    val discovered = sharedUnifiedAi.discoverFreeLlmServer(cfg.apiKey)
+                    if (discovered.isSuccess) {
+                        val (url, models) = discovered.getOrThrow()
+                        val updated = cfg.copy(
+                            baseUrl = url,
+                            modelId = cfg.modelId.takeIf { it.isNotBlank() && it != "auto" }
+                                ?: models.firstOrNull()
+                                ?: "auto",
+                            lastDiscoveredModels = models,
+                            lastConnectionOk = true
+                        )
+                        sharedPrefsStore.saveFreeLlmConfig(updated)
+                    }
+                }
+            }
         }
     }
 
@@ -344,8 +373,21 @@ private fun MainButlerShell(
     }
 
     LaunchedEffect(statusBanner) {
-        statusBanner?.let {
-            snackbarHostState.showSnackbar(it)
+        statusBanner?.let { msg ->
+            if (msg.contains("FreeLLMAPI", ignoreCase = true)) {
+                val res = snackbarHostState.showSnackbar(
+                    message = msg,
+                    actionLabel = "Connetti",
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    requestedMarkSection = com.example.ui.screens.MarkSection.CONNECTORS
+                    selectedTab = AurelTab.MARK
+                }
+            } else {
+                snackbarHostState.showSnackbar(msg)
+            }
             viewModel.clearBanner()
         }
     }
@@ -508,7 +550,15 @@ private fun MainButlerShell(
                                             contentDescription = tab.label
                                         )
                                     },
-                                    label = { Text(tab.label, maxLines = 1) },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 11.sp
+                                        )
+                                    },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = ObsidianBlack,
                                         selectedTextColor = IceBlue,
@@ -590,6 +640,10 @@ private fun MainButlerShell(
                                 onDismissVisualStage = { viewModel.dismissVisualStage() },
                                 onOpenBriefingTab = { selectedTab = AurelTab.DASHBOARD },
                                 onOpenIdentitySettings = { selectedTab = AurelTab.IDENTITY },
+                                onOpenFreeLlmConfig = {
+                                    requestedMarkSection = com.example.ui.screens.MarkSection.CONNECTORS
+                                    selectedTab = AurelTab.MARK
+                                },
                                 onSyncWeatherLocation = { viewModel.syncGpsWeather(context) },
                                 onOpenMarkAiTab = { selectedTab = AurelTab.MARK },
                                 isBackgroundActive = isBackgroundActive,

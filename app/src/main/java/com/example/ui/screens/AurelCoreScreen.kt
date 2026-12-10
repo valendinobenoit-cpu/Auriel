@@ -123,6 +123,7 @@ fun AurelCoreScreen(
     onDismissVisualStage: () -> Unit,
     onOpenBriefingTab: () -> Unit,
     onOpenIdentitySettings: () -> Unit,
+    onOpenFreeLlmConfig: () -> Unit = onOpenIdentitySettings,
     onSyncWeatherLocation: () -> Unit,
     onOpenMarkAiTab: () -> Unit = {},
     isBackgroundActive: Boolean = false,
@@ -226,12 +227,18 @@ fun AurelCoreScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val aiNeedsFreeLlm = activeAiProvider.contains("da configurare", ignoreCase = true) ||
+                        activeAiProvider.contains("non disponibile", ignoreCase = true)
                     AurelDynamicIsland(
                         coreState = coreState,
                         isOnline = isOnline,
                         activeAiProvider = activeAiProvider,
                         markAgentActivity = markAgentActivity,
-                        onClick = if (!markAgentActivity.isNullOrBlank()) onOpenMarkAiTab else onOpenIdentitySettings
+                        onClick = when {
+                            !markAgentActivity.isNullOrBlank() -> onOpenMarkAiTab
+                            aiNeedsFreeLlm -> onOpenFreeLlmConfig
+                            else -> onOpenIdentitySettings
+                        }
                     )
                 }
             }
@@ -464,6 +471,27 @@ fun AurelCoreScreen(
                             color = if (isBackgroundActive) EmeraldVerified else ChampagneGold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                         )
+                    }
+
+                    val showConnectFreeLlmPill = activeAiProvider.contains("da configurare", ignoreCase = true) ||
+                        activeAiProvider.contains("non disponibile", ignoreCase = true)
+                    if (showConnectFreeLlmPill) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = SurfaceGlass.copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, WarmAmberGold.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .clickable(onClick = onOpenFreeLlmConfig)
+                                .testTag("connect_freellmapi_pill")
+                        ) {
+                            Text(
+                                text = "FreeLLMAPI da collegare • Tocca qui per connettere l'AI",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = WarmAmberGold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
                     }
 
                     if (voiceError != null) {
