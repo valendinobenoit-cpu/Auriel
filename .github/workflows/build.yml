@@ -63,10 +63,20 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
       - name: Verifica configurazione Secrets e Firebase
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ ! -s app/google-services.json ]; then
-            echo "ERRORE: app/google-services.json mancante nel repository!"
-            exit 1
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "Ripristinato app/google-services.json dal secret GOOGLE_SERVICES_JSON."
+            elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+              echo "Ripristinato app/google-services.json dal secret GOOGLE_SERVICES_JSON_BASE64."
+            else
+              echo "Avviso: app/google-services.json non presente nel repository GitHub; la build continuerà senza plugin google-services (usando FreeLLMAPI). Per abilitare anche Gemini nell'APK compilato su GitHub, carica app/google-services.json o imposta il secret GOOGLE_SERVICES_JSON."
+            fi
           fi
           if [ ! -s .env.example ]; then
             printf '%s\n' \
