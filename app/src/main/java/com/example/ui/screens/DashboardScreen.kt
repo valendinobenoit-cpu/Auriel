@@ -195,6 +195,8 @@ fun DashboardScreen(
     onCreateDocument: (String) -> Unit = {},
     onOpenOrShareArtifact: (String, String, String) -> Unit = { _, _, _ -> },
     onRunAutopilotNow: () -> Unit = {},
+    mediaConsentGranted: Boolean = true,
+    onRequirePrivacyConsent: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -620,10 +622,14 @@ fun DashboardScreen(
                             items(news, key = { it.sourceUrl + it.title }) { art ->
                                 GlassPanel(
                                     onClick = {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(art.sourceUrl)))
+                                        if (mediaConsentGranted) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(art.sourceUrl)))
+                                        } else {
+                                            onRequirePrivacyConsent()
+                                        }
                                     }
                                 ) {
-                                    if (!art.imageUrl.isNullOrBlank()) {
+                                    if (!art.imageUrl.isNullOrBlank() && mediaConsentGranted) {
                                         AsyncImage(
                                             model = art.imageUrl,
                                             contentDescription = art.title,
@@ -640,12 +646,15 @@ fun DashboardScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         SectionBadge(
-                                            label = if (!art.imageUrl.isNullOrBlank()) {
-                                                "Foto autentica • ${art.sourceName}"
-                                            } else {
-                                                "Fonte verificata • ${art.sourceName}"
+                                            label = when {
+                                                !mediaConsentGranted && !art.imageUrl.isNullOrBlank() ->
+                                                    "Media esterni bloccati • ${art.sourceName}"
+                                                !art.imageUrl.isNullOrBlank() ->
+                                                    "Foto autentica • ${art.sourceName}"
+                                                else ->
+                                                    "Fonte verificata • ${art.sourceName}"
                                             },
-                                            accent = EmeraldVerified
+                                            accent = if (mediaConsentGranted) EmeraldVerified else AmberForecast
                                         )
                                         Text(art.category, style = MaterialTheme.typography.labelSmall, color = IceBlue)
                                     }

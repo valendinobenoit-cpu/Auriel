@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,6 +26,11 @@ jobs:
               keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+      - name: Verifica configurazione Secrets e Firebase
+        run: |
+          if [ ! -f .env.example ]; then
+            echo "FIREBASE_APPCHECK_DEBUG_TOKEN=" > .env.example
+          fi
       - name: Accetta licenze Android SDK
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
@@ -32,8 +40,22 @@ jobs:
         run: chmod +x gradlew
       - name: Compila APK
         run: ./gradlew assembleDebug --no-daemon --stacktrace
-      - name: Salva APK
+      - name: Prepara APK rinominato
+        run: cp app/build/outputs/apk/debug/app-debug.apk Aurel-AI-Butler.apk
+      - name: Salva APK come Artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-pronta
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            Aurel-AI-Butler.apk
+          if-no-files-found: error
+      - name: Pubblica APK scaricabile su GitHub Releases
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: latest-apk
+          name: Aurel AI Butler - Ultimo APK
+          body: APK compilato automaticamente dal workflow GitHub Actions. Scarica `Aurel-AI-Butler.apk` qui sotto per installarlo su Android.
+          files: Aurel-AI-Butler.apk
+          make_latest: true

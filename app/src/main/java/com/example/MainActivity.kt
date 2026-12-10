@@ -46,9 +46,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -67,7 +69,10 @@ import com.example.ai.BackgroundControlConfig
 import com.example.ai.ButlerAiRepository
 import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.MarkMultiAgentEngine
+import com.example.ai.PrivacyConsentConfig
 import com.example.ai.UnifiedAiEngine
+import com.example.ui.components.PrivacyConsentBanner
+import com.example.ui.components.PrivacyPolicyDialog
 import kotlinx.coroutines.launch
 import com.example.alarm.ButlerAlarmScheduler
 import com.example.data.ButlerRepository
@@ -299,6 +304,16 @@ private fun MainButlerShell(
     val bgControlConfig by sharedPrefsStore.backgroundControlConfig.collectAsStateWithLifecycle(
         initialValue = BackgroundControlConfig()
     )
+    val loadedPrivacyConfig by produceState<PrivacyConsentConfig?>(
+        initialValue = null,
+        key1 = sharedPrefsStore
+    ) {
+        sharedPrefsStore.privacyConsentConfig.collect { value = it }
+    }
+    val privacyConfig = loadedPrivacyConfig ?: PrivacyConsentConfig()
+    val mediaConsentGranted = privacyConfig.externalServicesConsent && privacyConfig.mediaEmbedsConsent
+    var forceShowConsentBanner by remember { mutableStateOf(false) }
+    var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(sharedPrefsStore, sharedUnifiedAi) {
         sharedUnifiedAi.setOnAutoConfigured { cfg ->
@@ -671,7 +686,9 @@ private fun MainButlerShell(
                                     employeeViewModel.dismissSuggestion(sug.id)
                                     selectedTab = AurelTab.DASHBOARD
                                 },
-                                onDismissSuggestion = { id -> employeeViewModel.dismissSuggestion(id) }
+                                onDismissSuggestion = { id -> employeeViewModel.dismissSuggestion(id) },
+                                mediaConsentGranted = mediaConsentGranted,
+                                onRequirePrivacyConsent = { forceShowConsentBanner = true }
                             )
 
                             AurelTab.DASHBOARD -> DashboardScreen(
@@ -795,7 +812,9 @@ private fun MainButlerShell(
                                         liveIntel = LiveIntelRepository(),
                                         prefsStore = sharedPrefsStore
                                     )
-                                }
+                                },
+                                mediaConsentGranted = mediaConsentGranted,
+                                onRequirePrivacyConsent = { forceShowConsentBanner = true }
                             )
 
                             AurelTab.MARK -> MarkAiScreen(
@@ -830,6 +849,21 @@ private fun MainButlerShell(
                                 onTestFreeLlm = { url, key -> markViewModel.testFreeLlmConnection(url, key) },
                                 onSaveConnectors = { cfg -> markViewModel.saveConnectorSettings(cfg, context) },
                                 onAutoDiscoverFreeLlm = { key -> markViewModel.autoDiscoverAndSaveFreeLlm(key) },
+                                onAddAndTestInAppProvider = { presetId, name, url, key, model ->
+                                    markViewModel.addAndTestInAppProvider(presetId, name, url, key, model)
+                                },
+                                onToggleInAppProvider = { id, en ->
+                                    markViewModel.toggleInAppProvider(id, en)
+                                },
+                                onTestInAppProvider = { prov ->
+                                    markViewModel.testExistingInAppProvider(prov)
+                                },
+                                onPromoteInAppProvider = { id ->
+                                    markViewModel.promoteInAppProvider(id)
+                                },
+                                onRemoveInAppProvider = { id ->
+                                    markViewModel.removeInAppProvider(id)
+                                },
                                 requestedSection = requestedMarkSection,
                                 onConsumedRequestedSection = { requestedMarkSection = null }
                             )
@@ -885,11 +919,90 @@ private fun MainButlerShell(
                                     appScope.launch {
                                         sharedPrefsStore.saveAutopilotAndFolderConfig(autopilotEnabled = enable)
                                     }
-                                }
+                                },
+                                privacyConfig = privacyConfig,
+                                onUpdatePrivacyConfig = { updated ->
+                                    val newlyEnabledExternal = !privacyConfig.externalServicesConsent && updated.externalServicesConsent
+                                    appScope.launch {
+                                        sharedPrefsStore.savePrivacyConsentConfig(updated)
+                                        if (newlyEnabledExternal) {
+                                            viewModel.refreshLiveIntel(bypassConsentCheck = true)
+                                        }
+                                        snackbarHostState.showSnackbar("Impostazioni Privacy e Dati Titolare salvati.")
+                                    }
+                                },
+                                onOpenPrivacyPolicy = { showPrivacyPolicyDialog = true },
+                                onOpenConsentBanner = { forceShowConsentBanner = true }
                             )
                         }
                     }
                 }
+            }
+
+            val shouldShowBanner = loadedPrivacyConfig != null &&
+                (!privacyConfig.consentDecided || forceShowConsentBanner)
+            if (shouldShowBanner) {
+                PrivacyConsentBanner(
+                    currentConfig = privacyConfig,
+                    onAcceptAll = {
+                        forceShowConsentBanner = false
+                        appScope.launch {
+                            sharedPrefsStore.savePrivacyConsentConfig(
+                                privacyConfig.copy(
+                                    consentDecided = true,
+                                    externalServicesConsent = true,
+                                    mediaEmbedsConsent = true,
+                                    analyticsConsent = true,
+                                    consentTimestampMs = System.currentTimeMillis()
+                                )
+                            )
+                            viewModel.refreshLiveIntel(bypassConsentCheck = true)
+                        }
+                    },
+                    onRejectAll = {
+                        forceShowConsentBanner = false
+                        appScope.launch {
+                            sharedPrefsStore.savePrivacyConsentConfig(
+                                privacyConfig.copy(
+                                    consentDecided = true,
+                                    externalServicesConsent = false,
+                                    mediaEmbedsConsent = false,
+                                    analyticsConsent = false,
+                                    consentTimestampMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    },
+                    onSaveCustom = { ext, media, ana ->
+                        forceShowConsentBanner = false
+                        appScope.launch {
+                            sharedPrefsStore.savePrivacyConsentConfig(
+                                privacyConfig.copy(
+                                    consentDecided = true,
+                                    externalServicesConsent = ext,
+                                    mediaEmbedsConsent = media,
+                                    analyticsConsent = ana,
+                                    consentTimestampMs = System.currentTimeMillis()
+                                )
+                            )
+                            if (ext) {
+                                viewModel.refreshLiveIntel(bypassConsentCheck = true)
+                            }
+                        }
+                    },
+                    onOpenPrivacyPolicy = { showPrivacyPolicyDialog = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                )
+            }
+
+            if (showPrivacyPolicyDialog) {
+                PrivacyPolicyDialog(
+                    privacyConfig = privacyConfig,
+                    onReopenBanner = { forceShowConsentBanner = true },
+                    onDismiss = { showPrivacyPolicyDialog = false }
+                )
             }
         }
     }

@@ -135,6 +135,8 @@ fun AurelCoreScreen(
     onStopAllAutonomous: () -> Unit = {},
     onActOnSuggestion: (com.example.model.ProactiveSuggestion) -> Unit = {},
     onDismissSuggestion: (String) -> Unit = {},
+    mediaConsentGranted: Boolean = true,
+    onRequirePrivacyConsent: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -227,17 +229,15 @@ fun AurelCoreScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    val aiNeedsFreeLlm = activeAiProvider.contains("da configurare", ignoreCase = true) ||
-                        activeAiProvider.contains("non disponibile", ignoreCase = true)
                     AurelDynamicIsland(
                         coreState = coreState,
                         isOnline = isOnline,
                         activeAiProvider = activeAiProvider,
                         markAgentActivity = markAgentActivity,
-                        onClick = when {
-                            !markAgentActivity.isNullOrBlank() -> onOpenMarkAiTab
-                            aiNeedsFreeLlm -> onOpenFreeLlmConfig
-                            else -> onOpenIdentitySettings
+                        onClick = if (!markAgentActivity.isNullOrBlank()) {
+                            onOpenMarkAiTab
+                        } else {
+                            onOpenFreeLlmConfig
                         }
                     )
                 }
@@ -473,22 +473,30 @@ fun AurelCoreScreen(
                         )
                     }
 
-                    val showConnectFreeLlmPill = activeAiProvider.contains("da configurare", ignoreCase = true) ||
+                    val aiNeedsFreeLlm = activeAiProvider.contains("da configurare", ignoreCase = true) ||
                         activeAiProvider.contains("non disponibile", ignoreCase = true)
-                    if (showConnectFreeLlmPill) {
+                    val isUsingFreeLlm = activeAiProvider.startsWith("FreeLLMAPI", ignoreCase = true) && !aiNeedsFreeLlm
+                    if (!isUsingFreeLlm) {
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             shape = CircleShape,
                             color = SurfaceGlass.copy(alpha = 0.88f),
-                            border = BorderStroke(1.dp, WarmAmberGold.copy(alpha = 0.65f)),
+                            border = BorderStroke(
+                                1.dp,
+                                (if (aiNeedsFreeLlm) WarmAmberGold else ChampagneGold).copy(alpha = 0.65f)
+                            ),
                             modifier = Modifier
                                 .clickable(onClick = onOpenFreeLlmConfig)
                                 .testTag("connect_freellmapi_pill")
                         ) {
                             Text(
-                                text = "FreeLLMAPI da collegare • Tocca qui per connettere l'AI",
+                                text = if (aiNeedsFreeLlm) {
+                                    "FreeLLMAPI da configurare • Tocca qui per attivare in app"
+                                } else {
+                                    "Configura FreeLLMAPI in App • Gemini Fallback attivo"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = WarmAmberGold,
+                                color = if (aiNeedsFreeLlm) WarmAmberGold else ChampagneGold,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
                         }
@@ -515,7 +523,9 @@ fun AurelCoreScreen(
                     agendaItems = agendaItems,
                     morningBriefing = morningBriefing,
                     onDismiss = onDismissVisualStage,
-                    onOpenBriefingTab = onOpenBriefingTab
+                    onOpenBriefingTab = onOpenBriefingTab,
+                    mediaConsentGranted = mediaConsentGranted,
+                    onRequirePrivacyConsent = onRequirePrivacyConsent
                 )
             }
 

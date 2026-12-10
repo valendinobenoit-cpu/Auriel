@@ -237,7 +237,10 @@ class ButlerViewModel(
                     armWakeWordIfEnabled(prof.wakeWord)
                 }
             }
-            refreshLiveIntel(cityOverride = null, latOverride = null, lonOverride = null)
+            val consent = prefsStore.privacyConsentConfig.first()
+            if (consent.externalServicesConsent) {
+                refreshLiveIntel(cityOverride = null, latOverride = null, lonOverride = null)
+            }
         }
     }
 
@@ -247,7 +250,7 @@ class ButlerViewModel(
                 if (state is StreamState.Success && state.data != null) {
                     val prof = state.data
                     voiceEngine.setVoiceGender(VoiceGender.fromRaw(prof.voiceGender))
-                    if (_weather.value == null) {
+                    if (_weather.value == null && prefsStore.privacyConsentConfig.first().externalServicesConsent) {
                         refreshWeatherForCity(prof.cityName, prof.latitude, prof.longitude)
                     }
                 }
@@ -275,9 +278,15 @@ class ButlerViewModel(
     fun refreshLiveIntel(
         cityOverride: String? = null,
         latOverride: Double? = null,
-        lonOverride: Double? = null
+        lonOverride: Double? = null,
+        bypassConsentCheck: Boolean = false
     ) {
         viewModelScope.launch {
+            if (!bypassConsentCheck && !prefsStore.privacyConsentConfig.first().externalServicesConsent) {
+                _isRefreshingIntel.value = false
+                _statusBanner.value = "Servizi esterni (meteo, notizie, mercati) bloccati prima del consenso Privacy."
+                return@launch
+            }
             _isRefreshingIntel.value = true
             val prof = (profileState.value as? StreamState.Success)?.data
             val city = cityOverride ?: prof?.cityName ?: "Milano"
@@ -297,6 +306,7 @@ class ButlerViewModel(
 
     private fun refreshWeatherForCity(city: String, lat: Double, lon: Double) {
         viewModelScope.launch {
+            if (!prefsStore.privacyConsentConfig.first().externalServicesConsent) return@launch
             liveIntel.fetchWeather(city, lat, lon).onSuccess { _weather.value = it }
         }
     }
@@ -304,6 +314,10 @@ class ButlerViewModel(
     @SuppressLint("MissingPermission")
     fun syncGpsWeather(context: Context) {
         viewModelScope.launch {
+            if (!prefsStore.privacyConsentConfig.first().externalServicesConsent) {
+                _statusBanner.value = "Accetta il consenso ai servizi esterni per aggiornare il meteo GPS."
+                return@launch
+            }
             try {
                 val fused = LocationServices.getFusedLocationProviderClient(context)
                 val loc: Location? = suspendCancellableCoroutine { cont ->
@@ -568,11 +582,17 @@ class ButlerViewModel(
         when (cardType) {
             VisualCardType.TOPIC_PHOTO -> {
                 val query = wikipediaQuery ?: topic
-                val wiki = if (!query.isNullOrBlank()) liveIntel.fetchWikipediaVisual(query) else null
+                val consent = prefsStore.privacyConsentConfig.first()
+                val allowExternalMedia = consent.externalServicesConsent && consent.mediaEmbedsConsent
+                val wiki = if (!query.isNullOrBlank() && allowExternalMedia) {
+                    liveIntel.fetchWikipediaVisual(query)
+                } else null
                 _visualStage.value = ButlerVisualStage(
                     cardType = VisualCardType.TOPIC_PHOTO,
                     title = wiki?.title ?: topic ?: "Approfondimento visivo",
-                    subtitle = wiki?.extract ?: "",
+                    subtitle = wiki?.extract ?: if (!allowExternalMedia) {
+                        "Contenuto esterno (Wikipedia/media) bloccato fino al consenso Privacy."
+                    } else "",
                     wikipediaVisual = wiki
                 )
             }
@@ -825,7 +845,8 @@ class ButlerViewModel(
             var targetLat = currentProf?.latitude ?: 45.4642
             var targetLon = currentProf?.longitude ?: 9.1900
 
-            if (targetCity != currentProf?.cityName) {
+            val externalConsent = prefsStore.privacyConsentConfig.first().externalServicesConsent
+            if (targetCity != currentProf?.cityName && externalConsent) {
                 val geo = liveIntel.searchCity(targetCity)
                 if (geo != null) {
                     targetCity = geo.first
@@ -850,7 +871,9 @@ class ButlerViewModel(
                 memoryConsentGranted = memoryConsentGranted
             )
             res.onSuccess {
-                refreshWeatherForCity(targetCity, targetLat, targetLon)
+                if (externalConsent) {
+                    refreshWeatherForCity(targetCity, targetLat, targetLon)
+                }
                 _statusBanner.value = "Preferenze di AUREL aggiornate."
             }.onFailure { err ->
                 _statusBanner.value = err.localizedMessage ?: "Errore salvataggio preferenze."

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.AlertDialog
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.ai.PrivacyConsentConfig
 import com.example.control.DeviceCapabilitiesSnapshot
 import com.example.model.ButlerMemory
 import com.example.model.ButlerProfile
@@ -97,6 +99,10 @@ fun MemoryAndIdentityScreen(
     onRefreshCapabilities: () -> Unit = {},
     autopilotEnabled: Boolean = true,
     onToggleAutopilot: (Boolean) -> Unit = {},
+    privacyConfig: PrivacyConsentConfig = PrivacyConsentConfig(),
+    onUpdatePrivacyConfig: (PrivacyConsentConfig) -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
+    onOpenConsentBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -117,6 +123,28 @@ fun MemoryAndIdentityScreen(
     var showMemoryDialog by remember { mutableStateOf(false) }
     var editingMemory by remember { mutableStateOf<ButlerMemory?>(null) }
     var memorySearchQuery by remember { mutableStateOf("") }
+
+    var controllerName by remember { mutableStateOf(privacyConfig.dataControllerName) }
+    var controllerAddress by remember { mutableStateOf(privacyConfig.dataControllerAddress) }
+    var controllerEmail by remember { mutableStateOf(privacyConfig.dataControllerEmail) }
+    var controllerVat by remember { mutableStateOf(privacyConfig.dataControllerVat) }
+    var isCommercialEntity by remember { mutableStateOf(privacyConfig.isCommercialEntity) }
+
+    LaunchedEffect(privacyConfig) {
+        if (controllerName.isEmpty() && privacyConfig.dataControllerName.isNotEmpty()) {
+            controllerName = privacyConfig.dataControllerName
+        }
+        if (controllerAddress.isEmpty() && privacyConfig.dataControllerAddress.isNotEmpty()) {
+            controllerAddress = privacyConfig.dataControllerAddress
+        }
+        if (controllerEmail.isEmpty() && privacyConfig.dataControllerEmail.isNotEmpty()) {
+            controllerEmail = privacyConfig.dataControllerEmail
+        }
+        if (controllerVat.isEmpty() && privacyConfig.dataControllerVat.isNotEmpty()) {
+            controllerVat = privacyConfig.dataControllerVat
+        }
+        isCommercialEntity = privacyConfig.isCommercialEntity
+    }
 
     LaunchedEffect(profile) {
         if (profile != null) {
@@ -505,6 +533,171 @@ fun MemoryAndIdentityScreen(
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Cancella memoria", tint = CoralAlert)
                             }
                         }
+                    }
+                }
+            }
+
+            item {
+                GlassPanel {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Policy, contentDescription = null, tint = IceBlue, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Privacy Policy, Consenso & Dati Titolare", style = MaterialTheme.typography.titleMedium, color = PureWhite)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    IdentityRow("Google Fonts", "Offline locale in app (nessuna richiesta a Google)")
+                    IdentityRow(
+                        "Google Analytics",
+                        if (privacyConfig.analyticsConsent) "Consenso attivo (raccolta SDK disattivata da Manifest)"
+                        else "Disattivato prima del consenso"
+                    )
+                    IdentityRow(
+                        "YouTube & Servizi Esterni",
+                        if (privacyConfig.externalServicesConsent && privacyConfig.mediaEmbedsConsent) {
+                            "Autorizzati dall'utente"
+                        } else {
+                            "Bloccati prima del consenso"
+                        }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenPrivacyPolicy,
+                            modifier = Modifier.weight(1f).testTag("open_privacy_policy_button")
+                        ) {
+                            Text("Privacy Policy", color = IceBlue)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenConsentBanner,
+                            modifier = Modifier.weight(1f).testTag("reopen_consent_banner_button")
+                        ) {
+                            Text("Banner Consenso", color = BrushedSilver)
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Servizi esterni (Meteo/RSS/Mercati)", style = MaterialTheme.typography.bodyMedium, color = PureWhite, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = privacyConfig.externalServicesConsent,
+                            onCheckedChange = { enabled ->
+                                onUpdatePrivacyConfig(
+                                    privacyConfig.copy(
+                                        consentDecided = true,
+                                        externalServicesConsent = enabled,
+                                        consentTimestampMs = System.currentTimeMillis()
+                                    )
+                                )
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBlack, checkedTrackColor = IceBlue)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Media & link esterni (YouTube/Wikipedia)", style = MaterialTheme.typography.bodyMedium, color = PureWhite, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = privacyConfig.mediaEmbedsConsent,
+                            onCheckedChange = { enabled ->
+                                onUpdatePrivacyConfig(
+                                    privacyConfig.copy(
+                                        consentDecided = true,
+                                        mediaEmbedsConsent = enabled,
+                                        consentTimestampMs = System.currentTimeMillis()
+                                    )
+                                )
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBlack, checkedTrackColor = IceBlue)
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("TITOLARE DEL TRATTAMENTO, PARTITA IVA & CONTATTI", style = MaterialTheme.typography.labelSmall, color = IceBlue)
+                    Spacer(Modifier.height(6.dp))
+                    SectionBadge(
+                        label = if (privacyConfig.hasValidControllerDetails) {
+                            "Dati Titolare e Contatti completi"
+                        } else {
+                            "Compila Titolare e Contatti (P. IVA se uso commerciale)"
+                        },
+                        accent = if (privacyConfig.hasValidControllerDetails) EmeraldVerified else AmberForecast
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = controllerName,
+                        onValueChange = { controllerName = it },
+                        label = { Text("Titolare del trattamento (Nome o Ragione Sociale)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("controller_name_input")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = controllerAddress,
+                        onValueChange = { controllerAddress = it },
+                        label = { Text("Indirizzo / Sede legale") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("controller_address_input")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = controllerEmail,
+                        onValueChange = { controllerEmail = it },
+                        label = { Text("Contatto Privacy (Email o PEC)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("controller_email_input")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Uso commerciale / pubblico (richiede P. IVA)", style = MaterialTheme.typography.bodyMedium, color = PureWhite, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = isCommercialEntity,
+                            onCheckedChange = { isCommercialEntity = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBlack, checkedTrackColor = IceBlue)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = controllerVat,
+                        onValueChange = { controllerVat = it },
+                        label = { Text(if (isCommercialEntity) "Partita IVA (obbligatoria)" else "Partita IVA (opzionale per uso privato)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("controller_vat_input")
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            onUpdatePrivacyConfig(
+                                privacyConfig.copy(
+                                    dataControllerName = controllerName.trim(),
+                                    dataControllerAddress = controllerAddress.trim(),
+                                    dataControllerEmail = controllerEmail.trim(),
+                                    dataControllerVat = controllerVat.trim(),
+                                    isCommercialEntity = isCommercialEntity
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = IceBlue, contentColor = ObsidianBlack),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_controller_details_button")
+                    ) {
+                        Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Salva Dati Titolare & Privacy")
                     }
                 }
             }

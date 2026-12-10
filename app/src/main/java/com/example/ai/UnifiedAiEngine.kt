@@ -62,13 +62,17 @@ class UnifiedAiEngine(
         onAutoConfigured = callback
     }
 
+    private val providerCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     private fun isFirebaseReady(): Boolean =
         runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess
 
     private fun resolveProviderLabel(cfg: FreeLlmConfig): String = when {
         cfg.routingMode == AiRoutingMode.FIREBASE_ONLY ->
             if (isFirebaseReady()) "Firebase AI Logic" else "Firebase non disponibile (usa FreeLLMAPI)"
-        cfg.isFreeLlmConfigured -> "FreeLLMAPI (${cfg.modelId})"
+        cfg.activeInAppProviders.isNotEmpty() ->
+            "FreeLLMAPI In-App (${cfg.activeInAppProviders.first().name})"
+        cfg.hasExternalServerConfigured -> "FreeLLMAPI (${cfg.modelId})"
         isFirebaseReady() -> "Firebase AI Logic"
         else -> "FreeLLMAPI da configurare"
     }
@@ -94,7 +98,12 @@ class UnifiedAiEngine(
         return freeLlmClient.testModelsEndpoint(baseUrl, apiKey)
     }
 
+    suspend fun testInAppProvider(provider: InAppFreeLlmProvider): Result<List<String>> {
+        return freeLlmClient.testProviderEndpoint(provider)
+    }
+
     suspend fun discoverFreeLlmServer(apiKey: String = ""): Result<Pair<String, List<String>>> {
+        triedSilentAutoDiscovery = true
         return freeLlmClient.discoverLocalServer(apiKey = apiKey)
     }
 
@@ -108,7 +117,8 @@ class UnifiedAiEngine(
     ): Result<String> {
         var currentCfg = _config.value
 
-        // 0. If FreeLLMAPI is not configured yet, silently try auto-discovery once on local/Wi-Fi :3001
+        // 0. If neither in-app providers nor external FreeLLMAPI server is configured yet,
+        // silently probe local/Wi-Fi :3001 once.
         if (currentCfg.routingMode != AiRoutingMode.FIREBASE_ONLY &&
             !currentCfg.isFreeLlmConfigured &&
             !triedSilentAutoDiscovery
@@ -131,7 +141,7 @@ class UnifiedAiEngine(
             }
         }
 
-        // 1. Try FreeLLMAPI (tashfeenahmed/freellmapi) first if selected and configured
+        // 1. Route through In-App FreeLLMAPI multi-provider router + optional external FreeLLMAPI server
         if (currentCfg.routingMode != AiRoutingMode.FIREBASE_ONLY && currentCfg.isFreeLlmConfigured) {
             val enrichedSystem = buildString {
                 append(systemPrompt)
@@ -140,73 +150,94 @@ class UnifiedAiEngine(
                     append("\nSTRUTTURA JSON ATTESA:\n$jsonExampleHint")
                 }
             }
-            val freeRes = freeLlmClient.chatCompletion(
-                config = currentCfg,
-                systemPrompt = enrichedSystem,
-                userPrompt = userPrompt,
-                historyPairs = historyPairs,
-                expectJsonObject = true,
-                maxTokens = maxOutputTokens.coerceAtMost(4096)
-            )
-            if (freeRes.isSuccess) {
-                var res = freeRes.getOrThrow()
-                var isValidJson = runCatching { JSONObject(res.content) }.isSuccess
-                if (!isValidJson) {
-                    val repairRes = freeLlmClient.chatCompletion(
-                        config = currentCfg,
-                        systemPrompt = "Sei un convertitore JSON rigoroso. Restituisci SOLO un oggetto JSON valido senza testo aggiuntivo.",
-                        userPrompt = buildString {
-                            append("Converti questa risposta in un oggetto JSON valido")
-                            if (jsonExampleHint.isNotBlank()) append(" seguendo questa struttura: $jsonExampleHint")
-                            append(":\n\n")
-                            append(res.content.take(3000))
-                        },
-                        expectJsonObject = true,
-                        maxTokens = maxOutputTokens.coerceAtMost(4096)
-                    )
-                    if (repairRes.isSuccess) {
-                        val candidate = repairRes.getOrThrow()
-                        if (runCatching { JSONObject(candidate.content) }.isSuccess) {
-                            res = candidate.copy(totalTokens = res.totalTokens + candidate.totalTokens)
-                            isValidJson = true
-                        }
-                    }
-                }
-                if (isValidJson) {
-                    _telemetry.update {
-                        it.copy(
-                            totalRequests = it.totalRequests + 1,
-                            totalEstimatedTokens = it.totalEstimatedTokens + res.totalTokens,
-                            freeLlmRequests = it.freeLlmRequests + 1,
-                            lastProviderLabel = "FreeLLMAPI (${res.modelUsed})",
-                            lastFallbackNotice = null
+
+            val now = System.currentTimeMillis()
+            val orderedInApp = currentCfg.activeInAppProviders.sortedBy { p ->
+                val until = providerCooldownUntilMs[p.id] ?: 0L
+                if (until > now) 1 else 0
+            }
+
+            var lastFailureReason: String? = null
+            var hadNonJsonFailure = false
+
+            for (provider in orderedInApp) {
+                val attempt = freeLlmClient.chatCompletionForProvider(
+                    provider = provider,
+                    systemPrompt = enrichedSystem,
+                    userPrompt = userPrompt,
+                    historyPairs = historyPairs,
+                    expectJsonObject = true,
+                    maxTokens = maxOutputTokens.coerceAtMost(4096)
+                )
+                val resolved = handleFreeLlmAttempt(
+                    attempt = attempt,
+                    repairCall = { rawBad ->
+                        freeLlmClient.chatCompletionForProvider(
+                            provider = provider,
+                            systemPrompt = "Sei un convertitore JSON rigoroso. Restituisci SOLO un oggetto JSON valido senza testo aggiuntivo.",
+                            userPrompt = buildRepairPrompt(rawBad, jsonExampleHint),
+                            expectJsonObject = true,
+                            maxTokens = maxOutputTokens.coerceAtMost(4096)
                         )
-                    }
-                    return Result.success(res.content)
-                } else if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
-                    return Result.failure(
-                        IllegalStateException("Il modello FreeLLMAPI non ha prodotto un JSON valido. Riprova o seleziona 'auto' in FreeLLMAPI.")
-                    )
+                    },
+                    labelForTelemetry = { res -> "FreeLLMAPI In-App (${provider.name} • ${res.modelUsed})" }
+                )
+                if (resolved.result != null) {
+                    providerCooldownUntilMs.remove(provider.id)
+                    return Result.success(resolved.result)
+                }
+                providerCooldownUntilMs[provider.id] = System.currentTimeMillis() + 60_000L
+                hadNonJsonFailure = hadNonJsonFailure || resolved.nonJson
+                lastFailureReason = resolved.errorReason ?: lastFailureReason
+                Log.w(TAG, "In-App FreeLLMAPI provider ${provider.name} failed (${resolved.errorReason}); rotating")
+            }
+
+            if (currentCfg.hasExternalServerConfigured) {
+                val freeRes = freeLlmClient.chatCompletion(
+                    config = currentCfg,
+                    systemPrompt = enrichedSystem,
+                    userPrompt = userPrompt,
+                    historyPairs = historyPairs,
+                    expectJsonObject = true,
+                    maxTokens = maxOutputTokens.coerceAtMost(4096)
+                )
+                val resolved = handleFreeLlmAttempt(
+                    attempt = freeRes,
+                    repairCall = { rawBad ->
+                        freeLlmClient.chatCompletion(
+                            config = currentCfg,
+                            systemPrompt = "Sei un convertitore JSON rigoroso. Restituisci SOLO un oggetto JSON valido senza testo aggiuntivo.",
+                            userPrompt = buildRepairPrompt(rawBad, jsonExampleHint),
+                            expectJsonObject = true,
+                            maxTokens = maxOutputTokens.coerceAtMost(4096)
+                        )
+                    },
+                    labelForTelemetry = { res -> "FreeLLMAPI (${res.modelUsed})" }
+                )
+                if (resolved.result != null) {
+                    return Result.success(resolved.result)
+                }
+                hadNonJsonFailure = hadNonJsonFailure || resolved.nonJson
+                lastFailureReason = resolved.errorReason ?: lastFailureReason
+            }
+
+            if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
+                val errMsg = if (hadNonJsonFailure && lastFailureReason == null) {
+                    "Il modello FreeLLMAPI non ha prodotto un JSON valido. Riprova o seleziona un altro modello."
                 } else {
-                    _telemetry.update {
-                        it.copy(lastFallbackNotice = "Risposta FreeLLMAPI non JSON → failover automatico su Firebase AI Logic")
-                    }
+                    "FreeLLMAPI non raggiungibile (${lastFailureReason ?: "errore sconosciuto"}). Verifica i provider o attiva il failover Firebase AI Logic."
                 }
+                return Result.failure(IllegalStateException(errMsg))
             } else {
-                val reason = freeRes.exceptionOrNull()?.localizedMessage ?: "Connessione non riuscita"
-                Log.w(TAG, "FreeLLMAPI call failed: $reason")
-                if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
-                    return Result.failure(
-                        IllegalStateException("FreeLLMAPI non raggiungibile ($reason). Verifica l'endpoint o attiva il failover Firebase AI Logic.")
-                    )
-                }
                 _telemetry.update {
-                    it.copy(lastFallbackNotice = "FreeLLMAPI offline ($reason) → failover automatico su Firebase AI Logic")
+                    it.copy(
+                        lastFallbackNotice = "FreeLLMAPI (${lastFailureReason ?: "non JSON"}) → failover automatico su Firebase AI Logic"
+                    )
                 }
             }
         } else if (currentCfg.routingMode == AiRoutingMode.FREELMMAPI_ONLY) {
             return Result.failure(
-                IllegalStateException("FreeLLMAPI selezionato come esclusivo, ma l'URL base non è configurato.")
+                IllegalStateException("FreeLLMAPI selezionato come esclusivo, ma nessun provider o endpoint è attivo.")
             )
         }
 
@@ -214,7 +245,7 @@ class UnifiedAiEngine(
         if (!isFirebaseReady()) {
             return Result.failure(
                 IllegalStateException(
-                    "FreeLLMAPI non è ancora collegato. Avvia freellmapi (porta 3001) sul PC o su Termux, poi apri Mark AI → Connettori e premi 'Rileva e Configura Auto'."
+                    "FreeLLMAPI non è ancora collegato. Apri Mark AI → FreeLLMAPI & Connettori per attivare un provider in app (Groq, OpenRouter, Cerebras, ecc.) o collegare un server :3001."
                 )
             )
         }
@@ -226,6 +257,55 @@ class UnifiedAiEngine(
             historyPairs = historyPairs,
             maxOutputTokens = maxOutputTokens
         )
+    }
+
+    private data class FreeLlmAttemptResolution(
+        val result: String? = null,
+        val nonJson: Boolean = false,
+        val errorReason: String? = null
+    )
+
+    private fun buildRepairPrompt(rawContent: String, jsonExampleHint: String): String = buildString {
+        append("Converti questa risposta in un oggetto JSON valido")
+        if (jsonExampleHint.isNotBlank()) append(" seguendo questa struttura: $jsonExampleHint")
+        append(":\n\n")
+        append(rawContent.take(3000))
+    }
+
+    private suspend fun handleFreeLlmAttempt(
+        attempt: Result<FreeLlmChatResult>,
+        repairCall: suspend (String) -> Result<FreeLlmChatResult>,
+        labelForTelemetry: (FreeLlmChatResult) -> String
+    ): FreeLlmAttemptResolution {
+        if (attempt.isFailure) {
+            val reason = attempt.exceptionOrNull()?.localizedMessage ?: "Connessione non riuscita"
+            return FreeLlmAttemptResolution(errorReason = reason)
+        }
+        var res = attempt.getOrThrow()
+        var isValidJson = runCatching { JSONObject(res.content) }.isSuccess
+        if (!isValidJson) {
+            val repairRes = repairCall(res.content)
+            if (repairRes.isSuccess) {
+                val candidate = repairRes.getOrThrow()
+                if (runCatching { JSONObject(candidate.content) }.isSuccess) {
+                    res = candidate.copy(totalTokens = res.totalTokens + candidate.totalTokens)
+                    isValidJson = true
+                }
+            }
+        }
+        if (!isValidJson) {
+            return FreeLlmAttemptResolution(nonJson = true, errorReason = "risposta non JSON")
+        }
+        _telemetry.update {
+            it.copy(
+                totalRequests = it.totalRequests + 1,
+                totalEstimatedTokens = it.totalEstimatedTokens + res.totalTokens,
+                freeLlmRequests = it.freeLlmRequests + 1,
+                lastProviderLabel = labelForTelemetry(res),
+                lastFallbackNotice = null
+            )
+        }
+        return FreeLlmAttemptResolution(result = res.content)
     }
 
     private suspend fun runFirebaseWithFallback(

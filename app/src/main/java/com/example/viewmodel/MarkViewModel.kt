@@ -13,7 +13,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.ai.AiTelemetrySnapshot
+import com.example.ai.FreeLlmApiClient
 import com.example.ai.FreeLlmConfig
+import com.example.ai.FreeLlmProviderCatalog
+import com.example.ai.InAppFreeLlmProvider
 import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.MarkConnectorConfig
 import com.example.ai.MarkFollowUpRecommendation
@@ -653,6 +656,122 @@ class MarkViewModel(
             }.onFailure { err ->
                 _freeLlmTestStatus.value = "Errore: ${err.localizedMessage ?: "Nessun FreeLLMAPI attivo trovato"}"
             }
+        }
+    }
+
+    fun addAndTestInAppProvider(
+        presetId: String,
+        name: String,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String
+    ) {
+        viewModelScope.launch {
+            val normalizedUrl = FreeLlmApiClient.normalizeBaseV1Url(baseUrl)
+            if (!normalizedUrl.startsWith("http://") && !normalizedUrl.startsWith("https://")) {
+                _freeLlmTestStatus.value = "Errore: inserisci un URL valido (https://...)"
+                return@launch
+            }
+            val cleanName = name.trim().ifBlank {
+                FreeLlmProviderCatalog.findById(presetId)?.name ?: "Provider FreeLLMAPI"
+            }
+            val cleanKey = apiKey.trim()
+            if (normalizedUrl.startsWith("https://") && cleanKey.isBlank()) {
+                _freeLlmTestStatus.value = "Errore: incolla la tua API Key per $cleanName."
+                return@launch
+            }
+            val cleanModel = modelId.trim().ifBlank {
+                FreeLlmProviderCatalog.findById(presetId)?.defaultModel ?: "auto"
+            }
+
+            _freeLlmTestStatus.value = "Verifica connessione in-app per $cleanName..."
+            val candidate = InAppFreeLlmProvider(
+                id = "${presetId}_${System.currentTimeMillis()}",
+                presetId = presetId,
+                name = cleanName,
+                baseUrl = normalizedUrl,
+                apiKey = cleanKey,
+                modelId = cleanModel,
+                enabled = true
+            )
+            val testRes = unifiedAi.testInAppProvider(candidate)
+            testRes.onSuccess { models ->
+                val resolvedModel = if (cleanModel == "auto" && models.isNotEmpty()) {
+                    models.firstOrNull { !it.equals("auto", ignoreCase = true) } ?: cleanModel
+                } else cleanModel
+                val verifiedProvider = candidate.copy(
+                    modelId = resolvedModel,
+                    lastConnectionOk = true,
+                    lastModels = models
+                )
+                val curr = freeLlmConfig.value
+                val updatedList = curr.inAppProviders.filterNot {
+                    it.presetId == presetId && it.baseUrl == normalizedUrl
+                } + verifiedProvider
+                val updatedCfg = curr.copy(inAppProviders = updatedList)
+                prefsStore.saveFreeLlmConfig(updatedCfg)
+                unifiedAi.updateConfig(updatedCfg)
+                _freeLlmTestStatus.value = "$cleanName attivo nel Router FreeLLMAPI in-app ($resolvedModel)!"
+                _markBanner.value = "$cleanName collegato: l'AI usa subito questo provider."
+            }.onFailure { err ->
+                _freeLlmTestStatus.value = "Errore $cleanName: ${err.localizedMessage ?: "Connessione fallita"}"
+            }
+        }
+    }
+
+    fun toggleInAppProvider(providerId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val curr = freeLlmConfig.value
+            val updated = curr.copy(
+                inAppProviders = curr.inAppProviders.map { p ->
+                    if (p.id == providerId) p.copy(enabled = enabled) else p
+                }
+            )
+            prefsStore.saveFreeLlmConfig(updated)
+            unifiedAi.updateConfig(updated)
+        }
+    }
+
+    fun testExistingInAppProvider(provider: InAppFreeLlmProvider) {
+        viewModelScope.launch {
+            _freeLlmTestStatus.value = "Test ${provider.name} in corso..."
+            unifiedAi.testInAppProvider(provider).onSuccess { models ->
+                val curr = freeLlmConfig.value
+                val updated = curr.copy(
+                    inAppProviders = curr.inAppProviders.map { p ->
+                        if (p.id == provider.id) p.copy(lastConnectionOk = true, lastModels = models) else p
+                    }
+                )
+                prefsStore.saveFreeLlmConfig(updated)
+                unifiedAi.updateConfig(updated)
+                _freeLlmTestStatus.value = "${provider.name} online (${models.take(3).joinToString(", ")})"
+            }.onFailure { err ->
+                _freeLlmTestStatus.value = "Errore ${provider.name}: ${err.localizedMessage ?: "Non raggiungibile"}"
+            }
+        }
+    }
+
+    fun promoteInAppProvider(providerId: String) {
+        viewModelScope.launch {
+            val curr = freeLlmConfig.value
+            val target = curr.inAppProviders.firstOrNull { it.id == providerId } ?: return@launch
+            val reordered = listOf(target) + curr.inAppProviders.filterNot { it.id == providerId }
+            val updated = curr.copy(inAppProviders = reordered)
+            prefsStore.saveFreeLlmConfig(updated)
+            unifiedAi.updateConfig(updated)
+            _markBanner.value = "${target.name} impostato come provider principale #1."
+        }
+    }
+
+    fun removeInAppProvider(providerId: String) {
+        viewModelScope.launch {
+            val curr = freeLlmConfig.value
+            val updated = curr.copy(
+                inAppProviders = curr.inAppProviders.filterNot { it.id == providerId }
+            )
+            prefsStore.saveFreeLlmConfig(updated)
+            unifiedAi.updateConfig(updated)
+            _markBanner.value = "Provider rimosso dal router FreeLLMAPI."
         }
     }
 

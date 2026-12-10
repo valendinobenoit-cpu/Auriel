@@ -193,4 +193,170 @@ class FreeLlmAndWakeWordTest {
         assertTrue("Expected Italian FreeLLMAPI prompt, got: $msg", msg.contains("FreeLLMAPI"))
         assertTrue("Must never leak raw FirebaseApp error, got: $msg", !msg.contains("FirebaseApp"))
     }
+
+    @Test
+    fun `integrations store persists inAppProviders round-trip in priority order`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = IntegrationsPreferencesStore(context)
+        val providers = listOf(
+            com.example.ai.InAppFreeLlmProvider(
+                id = "p1",
+                presetId = "groq",
+                name = "Groq",
+                baseUrl = "https://api.groq.com/openai/v1",
+                apiKey = "gsk_test_123",
+                modelId = "llama-3.3-70b-versatile",
+                enabled = true,
+                lastConnectionOk = true,
+                lastModels = listOf("llama-3.3-70b-versatile", "mixtral-8x7b")
+            ),
+            com.example.ai.InAppFreeLlmProvider(
+                id = "p2",
+                presetId = "openrouter",
+                name = "OpenRouter",
+                baseUrl = "https://openrouter.ai/api/v1",
+                apiKey = "sk-or-test-456",
+                modelId = "meta-llama/llama-3.3-70b-instruct:free",
+                enabled = false,
+                lastConnectionOk = false,
+                lastModels = emptyList()
+            )
+        )
+        store.saveFreeLlmConfig(
+            FreeLlmConfig(
+                routingMode = AiRoutingMode.FREELMMAPI_THEN_FIREBASE,
+                inAppProviders = providers
+            )
+        )
+
+        val loaded = store.freeLlmConfig.first()
+        assertTrue(loaded.isFreeLlmConfigured)
+        assertEquals(2, loaded.inAppProviders.size)
+        assertEquals(1, loaded.activeInAppProviders.size)
+        assertEquals("p1", loaded.inAppProviders[0].id)
+        assertEquals("gsk_test_123", loaded.inAppProviders[0].apiKey)
+        assertEquals(listOf("llama-3.3-70b-versatile", "mixtral-8x7b"), loaded.inAppProviders[0].lastModels)
+        assertEquals("p2", loaded.inAppProviders[1].id)
+        assertEquals(false, loaded.inAppProviders[1].enabled)
+    }
+
+    @Test
+    fun `freellmapi normalizes Google AI Studio openai and GitHub Models URLs without adding v1`() {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            FreeLlmApiClient.normalizeBaseV1Url("https://generativelanguage.googleapis.com/v1beta/openai/")
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            FreeLlmApiClient.normalizeBaseV1Url("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        )
+        assertEquals(
+            "https://models.inference.ai.azure.com",
+            FreeLlmApiClient.normalizeBaseV1Url("https://models.inference.ai.azure.com/chat/completions")
+        )
+    }
+
+    @Test
+    fun `unified ai in-app router automatically rotates from HTTP 429 provider to backup provider`() = runTest {
+        com.google.firebase.FirebaseApp.clearInstancesForTest()
+        val primaryServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val backupServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        var primaryHits = 0
+        var backupHits = 0
+
+        primaryServer.createContext("/v1/chat/completions") { exchange ->
+            primaryHits++
+            val body = """{"error":{"message":"rate limit exceeded"}}""".toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(429, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        backupServer.createContext("/v1/chat/completions") { exchange ->
+            backupHits++
+            val body = """
+                {
+                  "model": "llama-3.3-70b",
+                  "choices": [{"message": {"content": "{\"spokenReply\":\"Risposta dal provider di backup in app.\"}"}}],
+                  "usage": {"total_tokens": 25}
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+
+        primaryServer.start()
+        backupServer.start()
+        try {
+            val engine = com.example.ai.UnifiedAiEngine()
+            engine.updateConfig(
+                FreeLlmConfig(
+                    routingMode = AiRoutingMode.FREELMMAPI_THEN_FIREBASE,
+                    inAppProviders = listOf(
+                        com.example.ai.InAppFreeLlmProvider(
+                            id = "groq_1",
+                            presetId = "groq",
+                            name = "Groq",
+                            baseUrl = "http://127.0.0.1:${primaryServer.address.port}/v1",
+                            apiKey = "key1",
+                            modelId = "llama-3.3-70b-versatile",
+                            enabled = true,
+                            lastConnectionOk = true
+                        ),
+                        com.example.ai.InAppFreeLlmProvider(
+                            id = "cerebras_2",
+                            presetId = "cerebras",
+                            name = "Cerebras",
+                            baseUrl = "http://127.0.0.1:${backupServer.address.port}/v1",
+                            apiKey = "key2",
+                            modelId = "llama-3.3-70b",
+                            enabled = true,
+                            lastConnectionOk = true
+                        )
+                    )
+                )
+            )
+
+            val res = engine.generateStructuredJson(
+                systemPrompt = "Rispondi in JSON",
+                userPrompt = "Ciao",
+                firebaseSchema = com.google.firebase.ai.type.Schema.obj(
+                    properties = mapOf("spokenReply" to com.google.firebase.ai.type.Schema.string())
+                )
+            )
+            assertTrue("Expected rotation to succeed, got: ${res.exceptionOrNull()}", res.isSuccess)
+            assertTrue(res.getOrThrow().contains("Risposta dal provider di backup in app."))
+            assertEquals(1, primaryHits)
+            assertEquals(1, backupHits)
+            assertEquals(1, engine.telemetry.value.freeLlmRequests)
+            assertEquals(0, engine.telemetry.value.firebaseAiRequests)
+            assertTrue(engine.telemetry.value.lastProviderLabel.contains("Cerebras"))
+        } finally {
+            primaryServer.stop(0)
+            backupServer.stop(0)
+        }
+    }
+
+    @Test
+    fun `in-app catalog contains all 49 FreeLLMAPI presets with unique ids and valid urls`() {
+        val presets = com.example.ai.FreeLlmProviderCatalog.presets
+        assertEquals(49, presets.size)
+        assertEquals(49, presets.map { it.id }.distinct().size)
+        presets.forEach { preset ->
+            val normalized = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl)
+            assertTrue(
+                "Invalid normalized URL for ${preset.id}: $normalized",
+                normalized.startsWith("https://") || normalized.startsWith("http://")
+            )
+            assertTrue("Missing model for ${preset.id}", preset.defaultModel.isNotBlank())
+        }
+        assertEquals(
+            "https://api.perplexity.ai",
+            FreeLlmApiClient.normalizeBaseV1Url("https://api.perplexity.ai/")
+        )
+        assertEquals(
+            "https://open.bigmodel.cn/api/paas/v4",
+            FreeLlmApiClient.normalizeBaseV1Url("https://open.bigmodel.cn/api/paas/v4")
+        )
+    }
 }

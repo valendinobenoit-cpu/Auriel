@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiTelemetrySnapshot
 import com.example.ai.FreeLlmConfig
+import com.example.ai.InAppFreeLlmProvider
 import com.example.ai.MarkConnectorConfig
 import com.example.ai.MarkFollowUpRecommendation
 import com.example.ai.MarkMultiAgentEngine
@@ -119,6 +120,11 @@ fun MarkAiScreen(
     onTestFreeLlm: (String, String) -> Unit,
     onSaveConnectors: (MarkConnectorConfig) -> Unit,
     onAutoDiscoverFreeLlm: (String) -> Unit = {},
+    onAddAndTestInAppProvider: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit = { _, _, _, _, _ -> },
+    onToggleInAppProvider: (providerId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onTestInAppProvider: (InAppFreeLlmProvider) -> Unit = {},
+    onPromoteInAppProvider: (providerId: String) -> Unit = {},
+    onRemoveInAppProvider: (providerId: String) -> Unit = {},
     requestedSection: MarkSection? = null,
     onConsumedRequestedSection: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -391,7 +397,12 @@ fun MarkAiScreen(
                         onSaveFreeLlm = onSaveFreeLlm,
                         onTestFreeLlm = onTestFreeLlm,
                         onSaveConnectors = onSaveConnectors,
-                        onAutoDiscoverFreeLlm = onAutoDiscoverFreeLlm
+                        onAutoDiscoverFreeLlm = onAutoDiscoverFreeLlm,
+                        onAddAndTestInAppProvider = onAddAndTestInAppProvider,
+                        onToggleInAppProvider = onToggleInAppProvider,
+                        onTestInAppProvider = onTestInAppProvider,
+                        onPromoteInAppProvider = onPromoteInAppProvider,
+                        onRemoveInAppProvider = onRemoveInAppProvider
                     )
                 }
             }

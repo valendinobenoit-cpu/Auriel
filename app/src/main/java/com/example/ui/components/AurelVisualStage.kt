@@ -67,6 +67,8 @@ fun AurelVisualStagePanel(
     morningBriefing: MorningBriefing?,
     onDismiss: () -> Unit,
     onOpenBriefingTab: () -> Unit,
+    mediaConsentGranted: Boolean = true,
+    onRequirePrivacyConsent: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -205,11 +207,15 @@ fun AurelVisualStagePanel(
                                     .fillMaxWidth()
                                     .padding(vertical = 6.dp)
                                     .clickable {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(article.sourceUrl))
-                                        context.startActivity(intent)
+                                        if (mediaConsentGranted) {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(article.sourceUrl))
+                                            context.startActivity(intent)
+                                        } else {
+                                            onRequirePrivacyConsent()
+                                        }
                                     }
                             ) {
-                                if (!article.imageUrl.isNullOrBlank()) {
+                                if (!article.imageUrl.isNullOrBlank() && mediaConsentGranted) {
                                     AsyncImage(
                                         model = article.imageUrl,
                                         contentDescription = article.title,
@@ -227,8 +233,12 @@ fun AurelVisualStagePanel(
                                     Spacer(Modifier.height(4.dp))
                                 } else {
                                     SectionBadge(
-                                        label = "Fonte verificata • ${article.sourceName}",
-                                        accent = EmeraldVerified
+                                        label = if (!mediaConsentGranted && !article.imageUrl.isNullOrBlank()) {
+                                            "Media esterni in attesa di consenso • ${article.sourceName}"
+                                        } else {
+                                            "Fonte verificata • ${article.sourceName}"
+                                        },
+                                        accent = if (mediaConsentGranted) EmeraldVerified else AmberForecast
                                     )
                                     Spacer(Modifier.height(4.dp))
                                 }
@@ -302,7 +312,7 @@ fun AurelVisualStagePanel(
                 VisualCardType.TOPIC_PHOTO -> {
                     val wiki = stage.wikipediaVisual
                     if (wiki != null) {
-                        if (!wiki.imageUrl.isNullOrBlank()) {
+                        if (!wiki.imageUrl.isNullOrBlank() && mediaConsentGranted) {
                             AsyncImage(
                                 model = wiki.imageUrl,
                                 contentDescription = wiki.title,
@@ -315,8 +325,12 @@ fun AurelVisualStagePanel(
                             Spacer(Modifier.height(8.dp))
                         }
                         SectionBadge(
-                            label = "Fotografia autentica • Wikipedia / Wikimedia",
-                            accent = EmeraldVerified
+                            label = if (mediaConsentGranted) {
+                                "Fotografia autentica • Wikipedia / Wikimedia"
+                            } else {
+                                "Media esterni bloccati prima del consenso"
+                            },
+                            accent = if (mediaConsentGranted) EmeraldVerified else AmberForecast
                         )
                         Spacer(Modifier.height(8.dp))
                         if (wiki.extract.isNotBlank()) {
@@ -337,7 +351,11 @@ fun AurelVisualStagePanel(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.clickable {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(wiki.sourceUrl)))
+                                    if (mediaConsentGranted) {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(wiki.sourceUrl)))
+                                    } else {
+                                        onRequirePrivacyConsent()
+                                    }
                                 }
                             ) {
                                 Text("Consulta fonte", style = MaterialTheme.typography.labelMedium, color = IceBlue)
