@@ -17,7 +17,7 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-      - name: Configura Android SDK e installa piattaforma 36.1
+      - name: Configura Android SDK e installa piattaforma 36
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -28,7 +28,7 @@ jobs:
           fi
 
           mkdir -p "$SDK_ROOT/licenses"
-          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_ROOT/licenses/android-sdk-license"
+          printf "\n601085b94cd77f0b54ff86406957099ebe79c4d6\nceff83576aac4f7f37cb98fe189e9fb3c49d3b81\n859f317696f67ef3d7f30a50a5560e7834b43903\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_ROOT/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_ROOT/licenses/android-sdk-preview-license"
           printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_ROOT/licenses/google-gdk-license"
 
@@ -47,11 +47,11 @@ jobs:
           chmod +x "$SDKMANAGER" || true
           echo "Using sdkmanager: $SDKMANAGER"
           (yes 2>/dev/null || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          if [ ! -d "$SDK_ROOT/platforms/android-36.1" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;36.0.0" "platforms;android-36.1" || \
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;36.0.0" "platforms;android-36"
+          if [ ! -d "$SDK_ROOT/platforms/android-36" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0" "platforms;android-36"
           fi
           ls -1 "$SDK_ROOT/platforms"
+          ls -1 "$SDK_ROOT/build-tools"
       - name: Ripristina debug keystore
         run: |
           rm -f debug.keystore
@@ -62,8 +62,12 @@ jobs:
             rm -f debug.keystore
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
-      - name: Verifica configurazione Secrets e FreeLLMAPI
+      - name: Verifica configurazione Secrets e Firebase
         run: |
+          if [ ! -s app/google-services.json ]; then
+            echo "ERRORE: app/google-services.json mancante nel repository!"
+            exit 1
+          fi
           if [ ! -s .env.example ]; then
             printf '%s\n' \
               'CEREBRAS_API_KEY=UNSET' \
@@ -84,14 +88,28 @@ jobs:
       - name: Dai permessi a Gradle
         run: chmod +x gradlew
       - name: Compila APK
-        run: >
-          ./gradlew assembleDebug
-          --no-daemon
-          --no-configuration-cache
-          --no-build-cache
-          -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-          -Dorg.gradle.workers.max=2
-          --stacktrace
+        run: |
+          set -o pipefail
+          if ! ./gradlew assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --console=plain \
+            -Dorg.gradle.parallel=false \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 \
+            --stacktrace 2>&1 | tee gradle-build.log; then
+            echo "=== RIEPILOGO ERRORE GRADLE ==="
+            grep -nE "FAILURE:|What went wrong:|Execution failed|Caused by:|> Task .* FAILED" gradle-build.log | tail -n 30 || true
+            exit 1
+          fi
+      - name: Salva log errore Gradle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: gradle-build.log
+          if-no-files-found: ignore
       - name: Prepara APK rinominato
         run: cp app/build/outputs/apk/debug/app-debug.apk Aurel-AI-Butler.apk
       - name: Salva APK come Artifact
