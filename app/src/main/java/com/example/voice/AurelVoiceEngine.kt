@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -83,6 +85,8 @@ class AurelVoiceEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -105,7 +109,9 @@ class AurelVoiceEngine(
     private var pendingRestartRunnable: Runnable? = null
     private var audioRecordingCallback: AudioManager.AudioRecordingCallback? = null
 
+    private var suppressSilenceErrors = false
     private var onFinalTranscript: ((String) -> Unit)? = null
+    private var onListeningNoSpeech: (() -> Unit)? = null
     private var onWakeWordCommandHeard: ((String?) -> Unit)? = null
     private var onWakeAutoPausedCallback: ((String) -> Unit)? = null
     private var onSpeechFinishedCallback: (() -> Unit)? = null
@@ -169,8 +175,13 @@ class AurelVoiceEngine(
                         if (utteranceId == null || utteranceId == finalUtteranceId) {
                             _isSpeaking.value = false
                             _audioLevel.value = 0f
-                            if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
-                                mainHandler.post { AurelMicCoordinator.onForegroundMicReleased() }
+                            mainHandler.post {
+                                val cb = onSpeechFinishedCallback
+                                onSpeechFinishedCallback = null
+                                if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                                    AurelMicCoordinator.onForegroundMicReleased()
+                                }
+                                cb?.invoke()
                             }
                         }
                     }
@@ -192,32 +203,31 @@ class AurelVoiceEngine(
         currentVolume = (volumePercent.coerceIn(10, 100) / 100f)
     }
 
-    private fun applyVoiceProfile(gender: VoiceGender) {
+    private fun isDeviceOnline(): Boolean {
+        val cm = connectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun applyVoiceProfile(gender: VoiceGender, pitchDelta: Float = 0f, rateDelta: Float = 0f) {
         val engine = tts ?: return
         try {
-            val italianVoices: List<Voice> = engine.voices
-                ?.filter { it.locale.language == "it" && !it.isNetworkConnectionRequired }
-                .orEmpty()
-
-            val targetVoice = when (gender) {
-                VoiceGender.MALE -> italianVoices.firstOrNull { voice ->
-                    val n = voice.name.lowercase(Locale.ROOT)
-                    "male" in n || "itm" in n || "uomo" in n || "luca" in n || "diego" in n
-                }
-                VoiceGender.FEMALE -> italianVoices.firstOrNull { voice ->
-                    val n = voice.name.lowercase(Locale.ROOT)
-                    "female" in n || "itf" in n || "donna" in n || "elsa" in n || "alice" in n
-                }
-            }
-
+            val allVoices = engine.voices.orEmpty().toList()
+            val targetVoice = selectBestItalianVoice(
+                voices = allVoices,
+                gender = gender,
+                allowNetworkVoices = isDeviceOnline()
+            )
             if (targetVoice != null) {
                 engine.voice = targetVoice
             }
 
-            val basePitch = if (gender == VoiceGender.MALE) 0.87f else 1.07f
-            val baseRate = if (gender == VoiceGender.MALE) 0.97f else 1.01f
-            engine.setPitch((basePitch * currentToneStyle.pitchMultiplier).coerceIn(0.65f, 1.35f))
-            engine.setSpeechRate((baseRate * currentToneStyle.rateMultiplier).coerceIn(0.75f, 1.35f))
+            // Natural human pitch & cadence (avoid unnaturally deep or fast robotic values)
+            val basePitch = if (gender == VoiceGender.MALE) 0.96f else 1.04f
+            val baseRate = if (gender == VoiceGender.MALE) 1.00f else 1.01f
+            engine.setPitch((basePitch * currentToneStyle.pitchMultiplier + pitchDelta).coerceIn(0.80f, 1.25f))
+            engine.setSpeechRate((baseRate * currentToneStyle.rateMultiplier + rateDelta).coerceIn(0.82f, 1.22f))
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply custom TTS voice profile", e)
         }
@@ -235,14 +245,18 @@ class AurelVoiceEngine(
         toneStyle: VoiceToneStyle,
         onFinished: (() -> Unit)? = null
     ) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+        val clean = prepareTextForNaturalSpeech(text)
+        if (clean.isEmpty()) {
+            onFinished?.invoke()
+            return
+        }
         lastSpokenText = clean
         lastToneStyle = toneStyle
         currentToneStyle = toneStyle
         onSpeechFinishedCallback = onFinished
 
         if (!ttsReady) {
+            onSpeechFinishedCallback = null
             onFinished?.invoke()
             return
         }
@@ -253,7 +267,6 @@ class AurelVoiceEngine(
         cancelPendingWakeRestart()
         // Stop active mic before speaking so Aurel doesn't listen to itself
         stopListeningInternal(destroyRecognizer = false)
-        applyVoiceProfile(currentGender)
 
         val segments = splitIntoNaturalSegments(clean)
         val params = Bundle().apply {
@@ -265,29 +278,26 @@ class AurelVoiceEngine(
         segments.forEachIndexed { index, segment ->
             val isFirst = index == 0
             val isLast = index == segments.lastIndex
+            val trimmed = segment.trim()
+            val pitchInflection = when {
+                trimmed.endsWith("?") -> 0.03f
+                trimmed.endsWith("!") -> 0.015f
+                else -> 0f
+            }
+            val rateInflection = if (trimmed.endsWith("?")) 0.01f else 0f
+            applyVoiceProfile(currentGender, pitchDelta = pitchInflection, rateDelta = rateInflection)
+
             val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val uttId = if (isLast) lastId else UUID.randomUUID().toString()
-            tts?.speak(segment, queueMode, params, uttId)
+            tts?.speak(trimmed, queueMode, params, uttId)
             if (!isLast) {
-                tts?.playSilentUtterance(toneStyle.pauseMs, TextToSpeech.QUEUE_ADD, UUID.randomUUID().toString())
+                val pauseDuration = when {
+                    trimmed.endsWith("?") || trimmed.endsWith("!") || trimmed.endsWith(".") -> toneStyle.pauseMs
+                    else -> (toneStyle.pauseMs * 0.55f).toLong().coerceAtLeast(120L)
+                }
+                tts?.playSilentUtterance(pauseDuration, TextToSpeech.QUEUE_ADD, UUID.randomUUID().toString())
             }
         }
-    }
-
-    private fun splitIntoNaturalSegments(text: String): List<String> {
-        val raw = text.split(Regex("(?<=[.!?])\\s+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        if (raw.isEmpty()) return listOf(text)
-        val merged = mutableListOf<String>()
-        for (part in raw) {
-            if (merged.isNotEmpty() && (merged.last().length < 28 || part.length < 18)) {
-                merged[merged.lastIndex] = "${merged.last()} $part"
-            } else {
-                merged.add(part)
-            }
-        }
-        return merged.take(8)
     }
 
     fun interruptSpeech() {
@@ -312,20 +322,36 @@ class AurelVoiceEngine(
     fun startListening(
         onTranscript: (String) -> Unit
     ) {
+        startListening(
+            suppressSilenceError = false,
+            onNoSpeech = null,
+            onTranscript = onTranscript
+        )
+    }
+
+    fun startListening(
+        suppressSilenceError: Boolean = false,
+        onNoSpeech: (() -> Unit)? = null,
+        onTranscript: (String) -> Unit
+    ) {
         _voiceError.value = null
         interruptSpeech()
         wakeWordModeActive = false
         wakePausedByCoordinator = false
         _isWakeWordListening.value = false
         cancelPendingWakeRestart()
+        suppressSilenceErrors = suppressSilenceError
         onFinalTranscript = onTranscript
+        onListeningNoSpeech = onNoSpeech
 
         if (!isSpeechRecognitionSupported) {
             _voiceError.value = "Riconoscimento vocale di sistema non disponibile su questo dispositivo."
+            onNoSpeech?.invoke()
             return
         }
         if (!hasRecordAudioPermission()) {
             _voiceError.value = "Permesso microfono necessario."
+            onNoSpeech?.invoke()
             return
         }
 
@@ -417,6 +443,8 @@ class AurelVoiceEngine(
         wakeWordModeActive = false
         wakePausedByCoordinator = false
         _isWakeWordListening.value = false
+        onListeningNoSpeech = null
+        suppressSilenceErrors = false
         unregisterRecordingMonitor()
         mainHandler.post {
             cancelPendingWakeRestart()
@@ -576,6 +604,10 @@ class AurelVoiceEngine(
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            } else {
+                // Give conversational speech a natural human breathing room before closing
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1750L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1250L)
             }
         }
 
@@ -666,6 +698,15 @@ class AurelVoiceEngine(
                     if (!isBackgroundEngine && !_isSpeaking.value) {
                         AurelMicCoordinator.onForegroundMicReleased()
                     }
+                    val isSilenceOrNoMatch = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    if (isSilenceOrNoMatch && suppressSilenceErrors) {
+                        val noSpeechCb = onListeningNoSpeech
+                        onListeningNoSpeech = null
+                        suppressSilenceErrors = false
+                        noSpeechCb?.invoke()
+                        return
+                    }
                     val msg = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Errore acquisizione audio microfono."
                         SpeechRecognizer.ERROR_NO_MATCH -> "Non ho compreso chiaramente. Riprova, signore."
@@ -677,6 +718,12 @@ class AurelVoiceEngine(
                         else -> null
                     }
                     if (msg != null) _voiceError.value = msg
+                    val noSpeechCb = onListeningNoSpeech
+                    onListeningNoSpeech = null
+                    suppressSilenceErrors = false
+                    if (isSilenceOrNoMatch) {
+                        noSpeechCb?.invoke()
+                    }
                 }
             }
 
@@ -704,10 +751,16 @@ class AurelVoiceEngine(
                 } else {
                     _partialTranscript.value = text
                     stopListeningInternal(destroyRecognizer = true)
+                    val noSpeechCb = onListeningNoSpeech
+                    onListeningNoSpeech = null
+                    suppressSilenceErrors = false
                     if (text.isNotBlank()) {
                         onFinalTranscript?.invoke(text)
-                    } else if (!isBackgroundEngine && !_isSpeaking.value) {
-                        AurelMicCoordinator.onForegroundMicReleased()
+                    } else {
+                        if (!isBackgroundEngine && !_isSpeaking.value) {
+                            AurelMicCoordinator.onForegroundMicReleased()
+                        }
+                        noSpeechCb?.invoke()
                     }
                 }
             }
@@ -736,5 +789,118 @@ class AurelVoiceEngine(
         tts?.stop()
         tts?.shutdown()
         tts = null
+    }
+
+    companion object {
+        fun prepareTextForNaturalSpeech(raw: String): String {
+            var text = raw.trim()
+            if (text.isEmpty()) return ""
+            // Strip markdown formatting that TTS reads awkwardly
+            text = text
+                .replace(Regex("```[\\s\\S]*?```"), " ")
+                .replace(Regex("[*_`~#>]"), "")
+                .replace(Regex("(?m)^\\s*[-•+]\\s+"), "")
+                .replace(Regex("https?://\\S+"), "link")
+            // Normalize currencies and percentages for natural Italian speech
+            text = text
+                .replace(Regex("€\\s*(\\d+(?:[.,]\\d+)?)"), "$1 euro")
+                .replace(Regex("\\$\\s*(\\d+(?:[.,]\\d+)?)"), "$1 dollari")
+                .replace(Regex("(\\d+(?:[.,]\\d+)?)\\s*%"), "$1 per cento")
+            // Expand common Italian abbreviations
+            text = text
+                .replace(Regex("\\bes\\.\\s*", RegexOption.IGNORE_CASE), "ad esempio ")
+                .replace(Regex("\\becc\\.?", RegexOption.IGNORE_CASE), "eccetera")
+                .replace(Regex("\\bS\\.r\\.l\\.?", RegexOption.IGNORE_CASE), "S R L")
+                .replace(Regex("\\bS\\.p\\.A\\.?", RegexOption.IGNORE_CASE), "S P A")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+            return text
+        }
+
+        fun splitIntoNaturalSegments(text: String): List<String> {
+            val clean = text.trim()
+            if (clean.isEmpty()) return emptyList()
+            val sentences = clean.split(Regex("(?<=[.!?])\\s+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (sentences.isEmpty()) return listOf(clean)
+
+            val segments = mutableListOf<String>()
+            for (sentence in sentences) {
+                if (sentence.length > 95 && (sentence.contains(",") || sentence.contains(";") || sentence.contains(":"))) {
+                    val clauses = sentence.split(Regex("(?<=[,;:])\\s+"))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                    var buffer = StringBuilder()
+                    for (clause in clauses) {
+                        if (buffer.isEmpty()) {
+                            buffer.append(clause)
+                        } else if (buffer.length + clause.length + 1 <= 85) {
+                            buffer.append(' ').append(clause)
+                        } else {
+                            segments.add(buffer.toString())
+                            buffer = StringBuilder(clause)
+                        }
+                    }
+                    if (buffer.isNotEmpty()) {
+                        segments.add(buffer.toString())
+                    }
+                } else if (segments.isNotEmpty() && segments.last().length < 22 && sentence.length < 24 && !segments.last().endsWith("?")) {
+                    segments[segments.lastIndex] = "${segments.last()} $sentence"
+                } else {
+                    segments.add(sentence)
+                }
+            }
+            return segments.take(12)
+        }
+
+        fun selectBestItalianVoice(
+            voices: List<Voice>,
+            gender: VoiceGender,
+            allowNetworkVoices: Boolean
+        ): Voice? {
+            val italian = voices.filter { voice ->
+                voice.locale.language.equals("it", ignoreCase = true) &&
+                    (allowNetworkVoices || !voice.isNetworkConnectionRequired)
+            }
+            if (italian.isEmpty()) return null
+            return italian.maxByOrNull { voice ->
+                scoreVoiceForNaturalness(voice, gender, allowNetworkVoices)
+            }
+        }
+
+        private fun scoreVoiceForNaturalness(
+            voice: Voice,
+            gender: VoiceGender,
+            allowNetworkVoices: Boolean
+        ): Int {
+            val n = voice.name.lowercase(Locale.ROOT)
+            var score = voice.quality
+            if ("wavenet" in n || "neural" in n || "studio" in n || "chirp" in n || "journey" in n) {
+                score += 450
+            }
+            if ("network" in n && allowNetworkVoices) {
+                score += 220
+            }
+            if ("local" in n && !allowNetworkVoices) {
+                score += 180
+            }
+            if ("espeak" in n || "pico" in n || "low" in n) {
+                score -= 500
+            }
+            val maleHints = listOf("male", "itm", "uomo", "luca", "diego", "it-it-x-itd", "it-it-x-itc", "gmn", "francesco", "matteo")
+            val femaleHints = listOf("female", "itf", "donna", "elsa", "alice", "it-it-x-ita", "it-it-x-itb", "chiara", "giulia", "sofia")
+            val matchesGender = when (gender) {
+                VoiceGender.MALE -> maleHints.any { it in n }
+                VoiceGender.FEMALE -> femaleHints.any { it in n }
+            }
+            val oppositeGender = when (gender) {
+                VoiceGender.MALE -> femaleHints.any { it in n }
+                VoiceGender.FEMALE -> maleHints.any { it in n }
+            }
+            if (matchesGender) score += 300
+            if (oppositeGender) score -= 250
+            return score
+        }
     }
 }

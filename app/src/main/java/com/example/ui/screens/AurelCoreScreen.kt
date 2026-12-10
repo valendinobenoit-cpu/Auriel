@@ -128,7 +128,9 @@ fun AurelCoreScreen(
     onOpenMarkAiTab: () -> Unit = {},
     isBackgroundActive: Boolean = false,
     accessibilityActive: Boolean = false,
+    defaultAssistantActive: Boolean = false,
     onToggleBackground: (Boolean) -> Unit = {},
+    onSetupPowerButtonAssistant: () -> Unit = {},
     proactiveSuggestions: List<com.example.model.ProactiveSuggestion> = emptyList(),
     pendingApprovalsCount: Int = 0,
     isRunningAutonomous: Boolean = false,
@@ -468,6 +470,30 @@ fun AurelCoreScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = if (isBackgroundActive) EmeraldVerified else ChampagneGold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = SurfaceGlass.copy(alpha = 0.85f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (defaultAssistantActive) EmeraldVerified.copy(alpha = 0.55f) else GlassBorderIce
+                        ),
+                        modifier = Modifier
+                            .clickable(onClick = onSetupPowerButtonAssistant)
+                            .testTag("power_assistant_quick_pill")
+                    ) {
+                        Text(
+                            text = if (defaultAssistantActive) {
+                                "Tasto Spegnimento: AUREL Attivo"
+                            } else {
+                                "Imposta Tasto Spegnimento • Apri AUREL ovunque"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (defaultAssistantActive) EmeraldVerified else com.example.ui.theme.IceBlue,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                         )
                     }
 

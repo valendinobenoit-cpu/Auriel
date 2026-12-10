@@ -24,6 +24,8 @@ object WakeWordParser {
         "aurelio",
         "aureliano",
         "aurelia",
+        "auriele",
+        "uriel",
         "oriel",
         "orel"
     )

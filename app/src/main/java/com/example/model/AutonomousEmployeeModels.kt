@@ -22,11 +22,11 @@ enum class VoiceToneStyle(
     val rateMultiplier: Float,
     val pauseMs: Long
 ) {
-    WARM_CALM("Sereno e Rilassante", 0.98f, 0.92f, 290L),
-    CRISP_EXECUTIVE("Diretto e Rapido", 0.99f, 1.07f, 150L),
-    EMPATHETIC("Empatico e Rassicurante", 0.95f, 0.89f, 320L),
-    WITTY("Brillante e Leggero", 1.02f, 0.98f, 220L),
-    URGENT("Chiaro e Prioritario", 1.01f, 1.04f, 170L);
+    WARM_CALM("Sereno e Rilassante", 0.99f, 0.98f, 230L),
+    CRISP_EXECUTIVE("Diretto e Rapido", 1.00f, 1.06f, 150L),
+    EMPATHETIC("Empatico e Rassicurante", 0.97f, 0.95f, 260L),
+    WITTY("Brillante e Leggero", 1.02f, 1.01f, 200L),
+    URGENT("Chiaro e Prioritario", 1.01f, 1.04f, 165L);
 
     companion object {
         fun fromRaw(raw: String?): VoiceToneStyle =

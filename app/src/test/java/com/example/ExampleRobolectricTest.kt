@@ -96,6 +96,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("aurel_dynamic_island").assertIsDisplayed()
         composeRule.onNodeWithTag("aurel_core_orb").assertIsDisplayed()
         composeRule.onNodeWithTag("always_on_quick_pill").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("power_assistant_quick_pill").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("AUREL").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Il tuo maggiordomo personale").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("\"Al tuo servizio\"").performScrollTo().assertIsDisplayed()

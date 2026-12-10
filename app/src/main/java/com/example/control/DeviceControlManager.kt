@@ -22,6 +22,8 @@ import com.example.model.ButlerAiReply
 import java.net.URLEncoder
 import java.util.Locale
 
+import android.app.role.RoleManager
+
 data class DeviceCapabilitiesSnapshot(
     val microphoneGranted: Boolean = false,
     val notificationsGranted: Boolean = true,
@@ -32,7 +34,8 @@ data class DeviceCapabilitiesSnapshot(
     val accessibilityActive: Boolean = false,
     val notificationListenerActive: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
-    val backgroundServiceRunning: Boolean = false
+    val backgroundServiceRunning: Boolean = false,
+    val defaultAssistantActive: Boolean = false
 )
 
 data class DeviceActionResult(
@@ -43,6 +46,41 @@ data class DeviceActionResult(
 )
 
 object DeviceControlManager {
+
+    fun isDefaultDigitalAssistant(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleHeld = runCatching {
+                val rm = context.getSystemService(RoleManager::class.java)
+                rm?.isRoleAvailable(RoleManager.ROLE_ASSISTANT) == true &&
+                    rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+            }.getOrDefault(false)
+            if (roleHeld) return true
+        }
+        val pkg = context.packageName
+        val secureAssistant = runCatching {
+            Settings.Secure.getString(context.contentResolver, "assistant").orEmpty()
+        }.getOrDefault("")
+        val secureVoice = runCatching {
+            Settings.Secure.getString(context.contentResolver, "voice_interaction_service").orEmpty()
+        }.getOrDefault("")
+        return secureAssistant.contains(pkg) || secureVoice.contains(pkg)
+    }
+
+    fun createDigitalAssistantSetupIntent(context: Context): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleIntent = runCatching {
+                val rm = context.getSystemService(RoleManager::class.java)
+                if (rm != null &&
+                    rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                    !rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+                ) {
+                    rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+                } else null
+            }.getOrNull()
+            if (roleIntent != null) return roleIntent
+        }
+        return Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+    }
 
     fun getCapabilitiesSnapshot(
         context: Context,
@@ -74,7 +112,8 @@ object DeviceControlManager {
             accessibilityActive = AurelAccessibilityService.isConnected(),
             notificationListenerActive = com.example.background.AurelNotificationListenerService.isConnected(context),
             batteryOptimizationIgnored = batteryIgnored,
-            backgroundServiceRunning = backgroundServiceRunning
+            backgroundServiceRunning = backgroundServiceRunning,
+            defaultAssistantActive = isDefaultDigitalAssistant(context)
         )
     }
 

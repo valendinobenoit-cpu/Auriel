@@ -95,15 +95,22 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 
+import androidx.compose.runtime.mutableIntStateOf
+
 private const val OVERLAY_USER_ID = "local_user"
 
 class AurelOverlayActivity : ComponentActivity() {
 
     private lateinit var voiceEngine: AurelVoiceEngine
+    private var assistTriggerNonce by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.example.ai.configureAppCheck(this, intent)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         voiceEngine = AurelVoiceEngine(applicationContext)
         enableEdgeToEdge()
 
@@ -111,6 +118,8 @@ class AurelOverlayActivity : ComponentActivity() {
             AurelTheme {
                 AurelFloatingAssistantSheet(
                     voiceEngine = voiceEngine,
+                    assistTriggerNonce = assistTriggerNonce,
+                    fromPowerAssist = intent?.getBooleanExtra(EXTRA_FROM_POWER_ASSIST, false) == true,
                     onOpenFullApp = {
                         startActivity(
                             Intent(this, MainActivity::class.java).apply {
@@ -125,15 +134,29 @@ class AurelOverlayActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_FROM_POWER_ASSIST, false)) {
+            assistTriggerNonce++
+        }
+    }
+
     override fun onDestroy() {
         voiceEngine.release()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_FROM_POWER_ASSIST = "extra_from_power_assist"
     }
 }
 
 @Composable
 private fun AurelFloatingAssistantSheet(
     voiceEngine: AurelVoiceEngine,
+    assistTriggerNonce: Int,
+    fromPowerAssist: Boolean,
     onOpenFullApp: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -169,6 +192,17 @@ private fun AurelFloatingAssistantSheet(
     var isExecuting by remember { mutableStateOf(false) }
     var textInput by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("La ascolto, signore. Mi dica pure cosa desidera.") }
+
+    var submitQueryRef: (String) -> Unit = {}
+
+    fun startMic(suppressSilenceError: Boolean = false) {
+        voiceEngine.startListening(
+            suppressSilenceError = suppressSilenceError,
+            onNoSpeech = null
+        ) { transcript ->
+            if (transcript.isNotBlank()) submitQueryRef(transcript)
+        }
+    }
 
     fun submitQuery(query: String) {
         val clean = query.trim()
@@ -233,24 +267,26 @@ private fun AurelFloatingAssistantSheet(
                 }
                 statusText = finalReply
                 repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", finalReply)
-                voiceEngine.speak(finalReply, reply.voiceToneStyle)
+                val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                voiceEngine.speak(finalReply, reply.voiceToneStyle) {
+                    if (micGranted && (profile?.continuousListening != false)) {
+                        startMic(suppressSilenceError = true)
+                    }
+                }
             }.onFailure { err ->
                 statusText = err.localizedMessage ?: "Errore comunicazione con AUREL."
             }
         }
     }
 
-    fun startMic() {
-        voiceEngine.startListening { transcript ->
-            if (transcript.isNotBlank()) submitQuery(transcript)
-        }
-    }
+    submitQueryRef = ::submitQuery
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startMic()
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(assistTriggerNonce) {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) startMic()
@@ -306,7 +342,7 @@ private fun AurelFloatingAssistantSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "AUREL • Controllo Rapido",
+                            text = if (fromPowerAssist) "AUREL • Assistente Rapido" else "AUREL • Controllo Rapido",
                             style = MaterialTheme.typography.titleMedium,
                             color = IceBlue
                         )

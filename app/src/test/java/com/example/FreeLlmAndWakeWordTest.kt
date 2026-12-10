@@ -575,4 +575,82 @@ class FreeLlmAndWakeWordTest {
         store.saveAiEngineMode(AiEngineMode.AUTO)
         assertEquals(AiEngineMode.AUTO, store.freeLlmConfig.first().engineMode)
     }
+
+    @Test
+    fun `power button digital assistant service and overlay resolve system assist intents`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+
+        val assistHandlers = pm.queryIntentActivities(
+            android.content.Intent(android.content.Intent.ACTION_ASSIST),
+            0
+        )
+        assertTrue(
+            "Expected AurelOverlayActivity to handle ACTION_ASSIST",
+            assistHandlers.any { it.activityInfo.name.contains("AurelOverlayActivity") }
+        )
+
+        val voiceCmdHandlers = pm.queryIntentActivities(
+            android.content.Intent(android.speech.RecognizerIntent.ACTION_WEB_SEARCH).apply {
+                action = "android.speech.action.VOICE_COMMAND"
+            },
+            0
+        )
+        assertTrue(
+            "Expected AurelOverlayActivity to handle VOICE_COMMAND",
+            voiceCmdHandlers.any { it.activityInfo.name.contains("AurelOverlayActivity") }
+        )
+
+        val voiceInteractionServices = pm.queryIntentServices(
+            android.content.Intent("android.service.voice.VoiceInteractionService"),
+            android.content.pm.PackageManager.GET_META_DATA
+        )
+        assertTrue(
+            "Expected AurelVoiceInteractionService to be registered",
+            voiceInteractionServices.any { it.serviceInfo.name.contains("AurelVoiceInteractionService") }
+        )
+        assertTrue(context.resources.getIdentifier("aurel_voice_interaction", "xml", context.packageName) != 0)
+
+        val setupIntent = com.example.control.DeviceControlManager.createDigitalAssistantSetupIntent(context)
+        assertNotNull(setupIntent)
+    }
+
+    @Test
+    fun `always on background defaults enabled and auriel standalone wake variants parse cleanly`() {
+        val bgDefault = com.example.ai.BackgroundControlConfig()
+        assertTrue(bgDefault.alwaysOnEnabled)
+        assertTrue(bgDefault.wakeWordEnabled)
+
+        val aurielOnly = WakeWordParser.extractCommandAfterWakeWord("Auriel")
+        assertNotNull(aurielOnly)
+        assertNull(aurielOnly?.inlineCommand)
+
+        val aurielInline = WakeWordParser.extractCommandAfterWakeWord("Auriel che ore sono")
+        assertNotNull(aurielInline)
+        assertEquals("che ore sono", aurielInline?.inlineCommand)
+    }
+
+    @Test
+    fun `voice engine normalizes markdown currency percent and splits natural italian clauses`() {
+        val raw = "- **Riepilogo:** Oggi fatturato a €1.250 con +12,5%, es. ottimo risultato! Come vuoi procedere?"
+        val prepared = com.example.voice.AurelVoiceEngine.prepareTextForNaturalSpeech(raw)
+        assertTrue(!prepared.contains("**"))
+        assertTrue(prepared.contains("1.250 euro"))
+        assertTrue(prepared.contains("12,5 per cento"))
+        assertTrue(prepared.contains("ad esempio"))
+
+        val segments = com.example.voice.AurelVoiceEngine.splitIntoNaturalSegments(
+            "Ciao! Ho controllato tutta la posta di stamattina, ho sistemato le priorità nella cartella documenti, e ti ho preparato la bozza della presentazione. Vuoi che te la legga adesso?"
+        )
+        assertTrue(segments.size >= 2)
+        assertTrue(segments.last().endsWith("?"))
+    }
+
+    @Test
+    fun `butler profile defaults enable continuous conversation and wake word out of the box`() {
+        val defaultProfile = com.example.model.ButlerProfile(userId = "u1")
+        assertTrue(defaultProfile.continuousListening)
+        assertTrue(defaultProfile.wakeWordEnabled)
+        assertEquals("Aurel", defaultProfile.wakeWord)
+    }
 }

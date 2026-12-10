@@ -222,7 +222,7 @@ class AurelBackgroundService : Service() {
                 wakeArmJob?.cancel()
                 if (hasMicPermission()) {
                     promoteToForeground("AUREL in ascolto vocale...", allowMicrophoneType = true)
-                    startBackgroundVoiceCapture()
+                    startBackgroundVoiceCapture(isFollowUp = false)
                 } else {
                     updateNotification("Permesso microfono richiesto per ascoltare.")
                 }
@@ -261,7 +261,7 @@ class AurelBackgroundService : Service() {
                     ?: intent?.getStringExtra(EXTRA_REMOTE_TEXT)
                     .orEmpty()
                 if (remoteText.isNotBlank()) {
-                    handleBackgroundCommand(remoteText, speakAloud = true)
+                    handleBackgroundCommand(remoteText, speakAloud = true, fromVoiceConversation = false)
                 }
             }
 
@@ -361,29 +361,43 @@ class AurelBackgroundService : Service() {
             }
         ) { inlineCommand ->
             if (!inlineCommand.isNullOrBlank()) {
-                // Single-utterance command: "Aurel/Jarvis accendi la torcia" executes right away!
-                handleBackgroundCommand(inlineCommand, speakAloud = true)
+                // Single-utterance command: "Aurel/Auriel/Jarvis ..." runs directly and continues dialogue
+                handleBackgroundCommand(inlineCommand, speakAloud = true, fromVoiceConversation = true)
             } else {
-                // Standalone wake word: "Aurel" / "Jarvis" -> greet & open voice capture
-                voiceEngine.speak("Sì, la ascolto.") {
-                    startBackgroundVoiceCapture()
+                // Standalone wake word: "Aurel" / "Auriel" / "Jarvis" -> greet naturally & listen
+                voiceEngine.speak("Dimmi pure, ti ascolto.") {
+                    startBackgroundVoiceCapture(isFollowUp = true)
                 }
             }
         }
     }
 
-    private fun startBackgroundVoiceCapture() {
-        updateNotification("AUREL in ascolto vocale...")
-        voiceEngine.startListening { transcript ->
+    private fun startBackgroundVoiceCapture(isFollowUp: Boolean = false) {
+        updateNotification(
+            if (isFollowUp) "Conversazione attiva • Continui a parlare..."
+            else "AUREL in ascolto vocale..."
+        )
+        voiceEngine.startListening(
+            suppressSilenceError = isFollowUp,
+            onNoSpeech = {
+                if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
+                    scheduleDeferredWakeArm(delayMs = 700L)
+                }
+            }
+        ) { transcript ->
             if (transcript.isNotBlank()) {
-                handleBackgroundCommand(transcript, speakAloud = true)
-            } else if (wakeWordEnabled && hasMicPermission()) {
-                scheduleDeferredWakeArm(delayMs = 800L)
+                handleBackgroundCommand(transcript, speakAloud = true, fromVoiceConversation = true)
+            } else if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
+                scheduleDeferredWakeArm(delayMs = 700L)
             }
         }
     }
 
-    private fun handleBackgroundCommand(userText: String, speakAloud: Boolean) {
+    private fun handleBackgroundCommand(
+        userText: String,
+        speakAloud: Boolean,
+        fromVoiceConversation: Boolean = true
+    ) {
         serviceScope.launch {
             unifiedAi.updateConfig(prefsStore.freeLlmConfig.first())
             updateNotification("Elaboro (${unifiedAi.telemetry.value.lastProviderLabel}): \"${userText.take(55)}\"")
@@ -436,21 +450,29 @@ class AurelBackgroundService : Service() {
                 )
                 updateNotification(finalMessage)
 
+                val keepConversationOpen = fromVoiceConversation &&
+                    (profile?.continuousListening != false) &&
+                    !stoppedByUser &&
+                    hasMicPermission() &&
+                    !com.example.voice.AurelMicCoordinator.isForegroundBusy()
+
                 if (speakAloud) {
                     voiceEngine.speak(finalMessage, reply.voiceToneStyle) {
-                        if (wakeWordEnabled && hasMicPermission()) {
+                        if (keepConversationOpen) {
+                            startBackgroundVoiceCapture(isFollowUp = true)
+                        } else if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
                             scheduleDeferredWakeArm(delayMs = 900L)
                         }
                     }
-                } else if (wakeWordEnabled && hasMicPermission()) {
+                } else if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
                     scheduleDeferredWakeArm(delayMs = 900L)
                 }
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Errore comunicazione AI in background."
                 updateNotification(msg)
                 if (speakAloud) {
-                    voiceEngine.speak("Mi scusi, si è verificato un problema con il servizio AI.") {
-                        if (wakeWordEnabled && hasMicPermission()) {
+                    voiceEngine.speak("Mi scusi, ho avuto un piccolo problema di connessione con l'AI.") {
+                        if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
                             scheduleDeferredWakeArm(delayMs = 900L)
                         }
                     }

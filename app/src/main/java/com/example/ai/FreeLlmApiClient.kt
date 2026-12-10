@@ -197,7 +197,7 @@ data class FreeLlmConfig(
 }
 
 data class BackgroundControlConfig(
-    val alwaysOnEnabled: Boolean = false,
+    val alwaysOnEnabled: Boolean = true,
     val wakeWordEnabled: Boolean = true,
     val autopilotEnabled: Boolean = true,
     val autoOrganizeFolder: Boolean = false,
@@ -322,7 +322,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
 
     val backgroundControlConfig: Flow<BackgroundControlConfig> = context.integrationsDataStore.data.map { prefs ->
         BackgroundControlConfig(
-            alwaysOnEnabled = prefs[Keys.ALWAYS_ON_BG_ENABLED] ?: false,
+            alwaysOnEnabled = prefs[Keys.ALWAYS_ON_BG_ENABLED] ?: true,
             wakeWordEnabled = prefs[Keys.BG_WAKE_WORD_ENABLED] ?: true,
             autopilotEnabled = prefs[Keys.AUTOPILOT_ENABLED] ?: true,
             autoOrganizeFolder = prefs[Keys.AUTO_ORGANIZE_FOLDER] ?: false,

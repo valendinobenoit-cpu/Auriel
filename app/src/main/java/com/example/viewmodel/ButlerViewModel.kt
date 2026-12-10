@@ -226,11 +226,13 @@ class ButlerViewModel(
                 PackageManager.PERMISSION_GRANTED
             val micOk = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-            if (bgConfig.alwaysOnEnabled && notifOk && !AurelBackgroundService.isRunning.value) {
-                AurelBackgroundService.startAlwaysOn(
-                    context = appContext,
-                    enableWakeWord = bgConfig.wakeWordEnabled && micOk
-                )
+            if (bgConfig.alwaysOnEnabled && (micOk || notifOk) && !AurelBackgroundService.isRunning.value) {
+                runCatching {
+                    AurelBackgroundService.startAlwaysOn(
+                        context = appContext,
+                        enableWakeWord = bgConfig.wakeWordEnabled && micOk
+                    )
+                }
             } else if (!bgConfig.alwaysOnEnabled && micOk) {
                 val prof = repository.observeProfile(currentUserId).first()
                 if (prof?.wakeWordEnabled == true) {
@@ -401,11 +403,33 @@ class ButlerViewModel(
         refreshCapabilities(context)
     }
 
+    fun ensureAlwaysOnActiveIfEnabled(context: Context = appContext) {
+        viewModelScope.launch {
+            val bgConfig = prefsStore.backgroundControlConfig.first()
+            if (!bgConfig.alwaysOnEnabled) return@launch
+            val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (micOk || notifOk) {
+                val prof = (profileState.value as? StreamState.Success)?.data
+                val wantWake = bgConfig.wakeWordEnabled && (prof?.wakeWordEnabled != false) && micOk
+                voiceEngine.stopWakeWordListening()
+                runCatching {
+                    AurelBackgroundService.startAlwaysOn(context, enableWakeWord = wantWake)
+                }
+                refreshCapabilities(context)
+            }
+        }
+    }
+
     fun onMicTapped(hasRecordPermission: Boolean) {
         if (!hasRecordPermission) {
             _statusBanner.value = "Consenta l'accesso al microfono per dialogare con AUREL."
             return
         }
+        ensureAlwaysOnActiveIfEnabled(appContext)
         if (voiceEngine.isSpeaking.value) {
             // Barge-in interruption: stop Aurel and listen to the user immediately
             voiceEngine.interruptSpeech()
@@ -420,10 +444,28 @@ class ButlerViewModel(
         startVoiceCapture()
     }
 
-    private fun startVoiceCapture() {
-        voiceEngine.startListening { transcript ->
+    private fun startVoiceCapture(
+        suppressSilenceError: Boolean = false,
+        onNoSpeech: (() -> Unit)? = null
+    ) {
+        voiceEngine.startListening(
+            suppressSilenceError = suppressSilenceError,
+            onNoSpeech = onNoSpeech
+        ) { transcript ->
             if (transcript.isNotBlank()) {
                 submitUserQuery(transcript, speakReply = true)
+            }
+        }
+    }
+
+    private fun startFollowUpVoiceCapture() {
+        val micOk = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!micOk) return
+        startVoiceCapture(suppressSilenceError = true) {
+            val currentProf = (profileState.value as? StreamState.Success)?.data
+            if (currentProf?.wakeWordEnabled == true && !AurelBackgroundService.isRunning.value) {
+                armWakeWordIfEnabled(currentProf.wakeWord)
             }
         }
     }
@@ -497,8 +539,10 @@ class ButlerViewModel(
                 submitUserQuery(inlineCommand, speakReply = true)
             } else {
                 val honorific = (profileState.value as? StreamState.Success)?.data?.userHonorific ?: "signore"
-                voiceEngine.speak("Sì, $honorific. La ascolto.") {
-                    startVoiceCapture()
+                voiceEngine.speak("Dimmi pure, $honorific.") {
+                    startVoiceCapture(suppressSilenceError = true) {
+                        armWakeWordIfEnabled(wakeWord)
+                    }
                 }
             }
         }
@@ -559,9 +603,9 @@ class ButlerViewModel(
                 if (speakReply) {
                     voiceEngine.speak(reply.spokenReply, reply.voiceToneStyle) {
                         val currentProf = (profileState.value as? StreamState.Success)?.data
-                        if (currentProf?.continuousListening == true) {
-                            startVoiceCapture()
-                        } else if (currentProf?.wakeWordEnabled == true) {
+                        if (currentProf?.continuousListening != false) {
+                            startFollowUpVoiceCapture()
+                        } else if (currentProf.wakeWordEnabled) {
                             armWakeWordIfEnabled(currentProf.wakeWord)
                         }
                     }

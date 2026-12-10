@@ -90,6 +90,12 @@ fun DeviceControlAndBackgroundSection(
         onRefreshCapabilities()
     }
 
+    val assistantRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        onRefreshCapabilities()
+    }
+
     GlassPanel(highlighted = isBackgroundActive, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -109,7 +115,7 @@ fun DeviceControlAndBackgroundSection(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Permette ad AUREL di rispondere da notifica, Impostazioni Rapide (Tile), pulsante Assistente o parola \"Aurel\" / \"Jarvis\" anche quando l'app è chiusa, senza bloccare chiamate o microfono.",
+            text = "Permette ad AUREL di rispondere con il comando vocale \"Auriel\" / \"Aurel\" / \"Jarvis\", tenendo premuto il tasto di spegnimento o dal riquadro rapido anche ad app chiusa.",
             style = MaterialTheme.typography.bodyMedium,
             color = BrushedSilver
         )
@@ -254,11 +260,16 @@ fun DeviceControlAndBackgroundSection(
                 }
             )
             CapabilityChip(
-                label = "Assistente Predefinito",
-                granted = false,
+                label = if (capabilities.defaultAssistantActive) "Tasto Spegnimento OK" else "Attiva Tasto Spegnimento",
+                granted = capabilities.defaultAssistantActive,
                 onClick = {
-                    context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
-                }
+                    val intent = com.example.control.DeviceControlManager.createDigitalAssistantSetupIntent(context)
+                    runCatching { assistantRoleLauncher.launch(intent) }
+                        .onFailure {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
+                        }
+                },
+                modifier = Modifier.testTag("default_assistant_setup_button")
             )
             CapabilityChip(
                 label = if (capabilities.notificationListenerActive) "Email & Messaggi OK" else "Lettura Email & Messaggi",
@@ -320,10 +331,12 @@ fun DeviceControlAndBackgroundSection(
 private fun CapabilityChip(
     label: String,
     granted: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     AssistChip(
         onClick = onClick,
+        modifier = modifier,
         label = { Text(label) },
         leadingIcon = {
             Icon(

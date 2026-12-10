@@ -326,21 +326,34 @@ private fun MainButlerShell(
         viewModel.refreshCapabilities(context)
     }
 
+    val assistantRoleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshCapabilities(context)
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshCapabilities(context)
+        viewModel.ensureAlwaysOnActiveIfEnabled(context)
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         val currentProfile = (profileState as? StreamState.Success)?.data
-        if (bgControlConfig.alwaysOnEnabled && !isBackgroundActive) {
+        if (bgControlConfig.alwaysOnEnabled) {
             val micOk = ContextCompat.checkSelfPermission(
                 context, Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
+            val notifOk = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
             val wantWake = bgControlConfig.wakeWordEnabled && (currentProfile?.wakeWordEnabled != false) && micOk
-            if (wantWake) {
-                viewModel.voiceEngine.stopWakeWordListening()
+            viewModel.voiceEngine.stopWakeWordListening()
+            if (micOk || notifOk) {
+                runCatching {
+                    com.example.background.AurelBackgroundService.startAlwaysOn(context, enableWakeWord = wantWake)
+                }
             }
-            com.example.background.AurelBackgroundService.startAlwaysOn(context, enableWakeWord = wantWake)
         }
     }
 
@@ -629,6 +642,7 @@ private fun MainButlerShell(
                                 onOpenMarkAiTab = { selectedTab = AurelTab.MARK },
                                 isBackgroundActive = isBackgroundActive,
                                 accessibilityActive = capabilities.accessibilityActive,
+                                defaultAssistantActive = capabilities.defaultAssistantActive,
                                 onToggleBackground = { enable ->
                                     if (enable) {
                                         val micGranted = ContextCompat.checkSelfPermission(
@@ -642,6 +656,15 @@ private fun MainButlerShell(
                                     } else {
                                         viewModel.toggleAlwaysOnBackground(context, enable = false, enableWakeWord = false)
                                     }
+                                },
+                                onSetupPowerButtonAssistant = {
+                                    val intent = com.example.control.DeviceControlManager.createDigitalAssistantSetupIntent(context)
+                                    runCatching { assistantRoleLauncher.launch(intent) }
+                                        .onFailure {
+                                            runCatching {
+                                                context.startActivity(Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))
+                                            }
+                                        }
                                 },
                                 proactiveSuggestions = empProactive,
                                 pendingApprovalsCount = pendingApprovalsCount,
