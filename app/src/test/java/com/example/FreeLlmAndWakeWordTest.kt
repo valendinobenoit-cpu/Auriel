@@ -952,4 +952,86 @@ class FreeLlmAndWakeWordTest {
         assertEquals(4, loaded.optimizeLatencyLevel)
         assertTrue(loaded.autoDiscoveredAccountVoices)
     }
+
+    @Test
+    fun `auto mode surfaces fallback notice when Gemini fails and anonymous FreeLLMAPI rescues`() = runTest {
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val bodyJson = """
+                    {
+                      "model": "kilo/auto-free",
+                      "choices": [
+                        {"message": {"content": "{\"status\":\"OK\",\"message\":\"Risposta di riserva Kilo attiva.\"}"}}
+                      ],
+                      "usage": {"total_tokens": 19}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseGeneratorOverride = { _, _, _, _ ->
+                Result.failure(IllegalStateException("HTTP 403 App attestation failed"))
+            }
+        )
+
+        val diag = engine.runLiveDiagnosticCheck()
+        assertTrue("Expected fallback rescue to succeed: ${diag.exceptionOrNull()}", diag.isSuccess)
+        val diagText = diag.getOrThrow()
+        assertTrue("Expected Kilo label in diagnostic, got: $diagText", diagText.contains("Kilo"))
+        assertTrue("Expected fallback notice in diagnostic, got: $diagText", diagText.contains("Fallback da Gemini AI"))
+        assertTrue(
+            "Expected telemetry.lastFallbackNotice to retain Gemini reason",
+            engine.telemetry.value.lastFallbackNotice?.contains("403") == true
+        )
+    }
+
+    @Test
+    fun `freellmapi parses reasoning_content and legacy text choice fallbacks`() {
+        val reasoningOnly = """
+            {
+              "model": "deepseek-reasoner",
+              "choices": [
+                {"message": {"content": "", "reasoning_content": "{\"spokenReply\":\"Ok da reasoning\"}"}}
+              ]
+            }
+        """.trimIndent()
+        val parsedReasoning = FreeLlmApiClient.parseChatCompletionResponse(reasoningOnly, "auto")
+        assertEquals("""{"spokenReply":"Ok da reasoning"}""", parsedReasoning.content)
+
+        val legacyChoice = """
+            {
+              "model": "text-model",
+              "choices": [
+                {"text": "{\"spokenReply\":\"Ok legacy\"}"}
+              ]
+            }
+        """.trimIndent()
+        val parsedLegacy = FreeLlmApiClient.parseChatCompletionResponse(legacyChoice, "auto")
+        assertEquals("""{"spokenReply":"Ok legacy"}""", parsedLegacy.content)
+    }
+
+    @Test
+    fun `github apk resources include valid recaptcha_site_key for downloaded builds`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val resId = context.resources.getIdentifier("recaptcha_site_key", "string", context.packageName)
+        assertTrue("Expected recaptcha_site_key string resource in APK", resId != 0)
+        val siteKey = context.getString(resId)
+        assertTrue("Expected non-blank recaptcha_site_key", siteKey.isNotBlank())
+    }
 }

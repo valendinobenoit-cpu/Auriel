@@ -732,14 +732,15 @@ class MarkViewModel(
                     lastModels = models
                 )
                 val curr = freeLlmConfig.value
-                val updatedList = curr.inAppProviders.filterNot {
-                    it.presetId == presetId && it.baseUrl == normalizedUrl
-                } + verifiedProvider
+                val remaining = curr.inAppProviders.filterNot {
+                    it.presetId == presetId && (it.baseUrl == normalizedUrl || it.id == "builtin_$presetId")
+                }
+                val updatedList = listOf(verifiedProvider) + remaining
                 val updatedCfg = curr.copy(inAppProviders = updatedList)
                 prefsStore.saveFreeLlmConfig(updatedCfg)
                 unifiedAi.updateConfig(updatedCfg)
-                _freeLlmTestStatus.value = "$cleanName attivo nel Router FreeLLMAPI in-app ($resolvedModel)!"
-                _markBanner.value = "$cleanName collegato: l'AI usa subito questo provider."
+                _freeLlmTestStatus.value = "$cleanName attivo al #1 nel Router FreeLLMAPI in-app ($resolvedModel)!"
+                _markBanner.value = "$cleanName collegato al #1: l'AI usa subito questo provider."
             }.onFailure { err ->
                 _freeLlmTestStatus.value = "Errore $cleanName: ${err.localizedMessage ?: "Connessione fallita"}"
             }
@@ -793,12 +794,34 @@ class MarkViewModel(
     fun removeInAppProvider(providerId: String) {
         viewModelScope.launch {
             val curr = freeLlmConfig.value
-            val updated = curr.copy(
-                inAppProviders = curr.inAppProviders.filterNot { it.id == providerId }
-            )
+            val target = curr.inAppProviders.firstOrNull { it.id == providerId } ?: return@launch
+            val preset = FreeLlmProviderCatalog.findById(target.presetId)
+            val updatedList = if (preset != null && !target.id.startsWith("builtin_")) {
+                val restoredPreset = InAppFreeLlmProvider(
+                    id = "builtin_${preset.id}",
+                    presetId = preset.id,
+                    name = preset.name,
+                    baseUrl = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl),
+                    apiKey = "",
+                    modelId = preset.defaultModel,
+                    enabled = preset.allowsKeyless,
+                    lastConnectionOk = preset.allowsKeyless,
+                    lastModels = listOf(preset.defaultModel)
+                )
+                curr.inAppProviders.filterNot { it.id == providerId } + restoredPreset
+            } else {
+                curr.inAppProviders.map { p ->
+                    if (p.id == providerId) {
+                        val isAnon = FreeLlmProviderCatalog.allowsKeyless(p.presetId)
+                        p.copy(apiKey = "", enabled = isAnon, lastConnectionOk = isAnon)
+                    } else p
+                }
+            }
+            val updated = curr.copy(inAppProviders = updatedList)
             prefsStore.saveFreeLlmConfig(updated)
             unifiedAi.updateConfig(updated)
-            _markBanner.value = "Provider rimosso dal router FreeLLMAPI."
+            _freeLlmTestStatus.value = "Chiave rimossa per ${target.name}."
+            _markBanner.value = "Chiave rimossa per ${target.name}."
         }
     }
 

@@ -70,7 +70,7 @@ data class FreeLlmProviderPreset(
 object FreeLlmProviderCatalog {
     val presets: List<FreeLlmProviderPreset> = listOf(
         // 4 provider ufficiali FreeLLMAPI "Sempre disponibile (senza chiave)" — Piano Gratuito Anonimo
-        FreeLlmProviderPreset("kilo", "Kilo", "https://api.kilo.ai/api/gateway", "kilo/auto-free", "Piano gratuito anonimo • api.kilo.ai", allowsKeyless = true),
+        FreeLlmProviderPreset("kilo", "Kilo", "https://api.kilo.ai/api/gateway", "kilo-auto/free", "Piano gratuito anonimo • api.kilo.ai", allowsKeyless = true),
         FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Piano gratuito anonimo • pollinations.ai", allowsKeyless = true),
         FreeLlmProviderPreset("ovh", "OVHcloud AI", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "Meta-Llama-3_3-70B-Instruct", "Piano gratuito anonimo (2 RPM/IP) • ovhcloud.com", allowsKeyless = true),
         FreeLlmProviderPreset("aihorde", "AI Horde", "https://oai.aihorde.net/v1", "auto", "Piano gratuito anonimo distribuito • aihorde.net", allowsKeyless = true),
@@ -588,7 +588,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
 class FreeLlmApiClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 ) {
@@ -776,7 +776,8 @@ class FreeLlmApiClient(
                 FreeLlmProviderCatalog.defaultAnonymousKey(provider.presetId)
             }
             val modelsRes = testModelsEndpoint(normalizedUrl, effectiveKey)
-            if (modelsRes.isSuccess) return@withContext modelsRes
+            val discoveredModels = modelsRes.getOrNull().orEmpty()
+            if (modelsRes.isSuccess && discoveredModels.isNotEmpty()) return@withContext modelsRes
             val resolvedModel = resolveProviderModel(provider)
             val pingRes = chatCompletionForProvider(
                 provider = provider.copy(baseUrl = normalizedUrl, modelId = resolvedModel),
@@ -820,7 +821,7 @@ class FreeLlmApiClient(
             if (provider.presetId == "aihorde" && (modelToUse.equals("auto", ignoreCase = true) || modelToUse.isBlank())) {
                 val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
                 if (liveModels.isNotEmpty()) {
-                    modelToUse = liveModels.first()
+                    modelToUse = pickPreferredModel(liveModels)
                 }
             }
             val extraHeaders = if (provider.presetId == "openrouter" || v1.contains("openrouter.ai", ignoreCase = true)) {
@@ -880,18 +881,20 @@ class FreeLlmApiClient(
             }
 
             if (!attempt.isSuccess &&
-                attempt.httpCode in listOf(400, 404) &&
+                attempt.httpCode in listOf(400, 404, 422) &&
                 provider.presetId in setOf("kilo", "ovh", "aihorde")
             ) {
                 val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
                 val fallbackModel = when (provider.presetId) {
-                    "kilo" -> if (modelToUse != "kilo-auto/free") {
-                        "kilo-auto/free"
+                    "kilo" -> if (modelToUse != "kilo/auto-free") {
+                        "kilo/auto-free"
                     } else {
                         liveModels.firstOrNull { it.contains(":free", ignoreCase = true) && it != modelToUse }
                             ?: liveModels.firstOrNull { it != modelToUse }
                     }
-                    else -> liveModels.firstOrNull { it != modelToUse && !it.equals("auto", ignoreCase = true) }
+                    else -> pickPreferredModel(
+                        liveModels.filter { it != modelToUse && !it.equals("auto", ignoreCase = true) }
+                    ).takeIf { it != "auto" }
                 }
                 if (!fallbackModel.isNullOrBlank()) {
                     modelToUse = fallbackModel
@@ -939,6 +942,17 @@ class FreeLlmApiClient(
         val discovered = provider.lastModels.firstOrNull { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
         if (discovered != null) return discovered
         return FreeLlmProviderCatalog.findById(provider.presetId)?.defaultModel ?: "auto"
+    }
+
+    private fun pickPreferredModel(models: List<String>): String {
+        val clean = models.map { it.trim() }.filter { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
+        if (clean.isEmpty()) return "auto"
+        val priorityTokens = listOf("llama", "qwen", "mistral", "gemma", "deepseek", "hermes")
+        for (token in priorityTokens) {
+            val match = clean.firstOrNull { it.contains(token, ignoreCase = true) }
+            if (match != null) return match
+        }
+        return clean.first()
     }
 
     private data class RawHttpAttempt(
@@ -1054,8 +1068,16 @@ class FreeLlmApiClient(
             val firstChoice = choices.optJSONObject(0)
                 ?: throw IllegalStateException("Nessuna choice restituita da FreeLLMAPI")
             val message = firstChoice.optJSONObject("message")
-                ?: throw IllegalStateException("Choice priva di message")
-            val rawContent = extractMessageContentText(message)
+            val rawContent = if (message != null) {
+                extractMessageContentText(message).ifBlank {
+                    message.optString("reasoning_content").trim()
+                }
+            } else {
+                firstChoice.optString("text").trim()
+            }
+            if (rawContent.isBlank()) {
+                throw IllegalStateException("Choice priva di contenuto testuale")
+            }
             val withoutThink = stripThinkingTags(rawContent)
             val cleaned = if (expectJsonObject) {
                 extractJsonObject(stripMarkdownCodeFence(withoutThink))

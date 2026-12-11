@@ -116,7 +116,9 @@ class UnifiedAiEngine(
             val msg = obj?.optString("message")?.takeIf { it.isNotBlank() }
                 ?: obj?.optString("spokenReply")?.takeIf { it.isNotBlank() }
                 ?: json.take(120)
-            "${_telemetry.value.lastProviderLabel} (${elapsedMs}ms): $msg"
+            val snap = _telemetry.value
+            val fallbackSuffix = snap.lastFallbackNotice?.let { " [$it]" }.orEmpty()
+            "${snap.lastProviderLabel} (${elapsedMs}ms): $msg$fallbackSuffix"
         }
     }
 
@@ -229,19 +231,30 @@ class UnifiedAiEngine(
             geminiError = geminiAttempt.exceptionOrNull()
         }
 
+        val fallbackNoticePrefix = geminiError?.localizedMessage?.takeIf { it.isNotBlank() }?.let { reason ->
+            "Fallback da Gemini AI (${reason.take(90)})"
+        }
+
         val (anonResult, anonFailure) = tryInAppProviders(
             providers = anonymousProviders,
             enrichedSystem = enrichedSystem,
             userPrompt = userPrompt,
             historyPairs = historyPairs,
             maxOutputTokens = maxOutputTokens,
-            jsonExampleHint = jsonExampleHint
+            jsonExampleHint = jsonExampleHint,
+            fallbackNotice = fallbackNoticePrefix
         )
         if (anonResult != null) return Result.success(anonResult)
         lastFreeLlmFailure = anonFailure ?: lastFreeLlmFailure
 
         return if (geminiError != null) {
-            Result.failure(geminiError)
+            val geminiMsg = geminiError.localizedMessage?.takeIf { it.isNotBlank() } ?: "non disponibile"
+            val combinedMsg = if (!lastFreeLlmFailure.isNullOrBlank()) {
+                "Gemini AI ($geminiMsg) e fallback FreeLLMAPI ($lastFreeLlmFailure) non disponibili. Verifica connessione o aggiungi una chiave API in Mark AI."
+            } else {
+                geminiMsg
+            }
+            Result.failure(IllegalStateException(combinedMsg, geminiError))
         } else {
             val msg = lastFreeLlmFailure?.let {
                 "Nessun motore AI ha risposto ($it). Verifica la connessione Internet o attiva i provider FreeLLMAPI anonimi."
@@ -256,7 +269,8 @@ class UnifiedAiEngine(
         userPrompt: String,
         historyPairs: List<Pair<String, String>>,
         maxOutputTokens: Int,
-        jsonExampleHint: String
+        jsonExampleHint: String,
+        fallbackNotice: String? = null
     ): Pair<String?, String?> {
         var lastFailure: String? = null
         for (provider in providers) {
@@ -279,7 +293,8 @@ class UnifiedAiEngine(
                         maxTokens = maxOutputTokens.coerceAtMost(4096)
                     )
                 },
-                labelForTelemetry = { res -> "FreeLLMAPI (${provider.name} • ${res.modelUsed})" }
+                labelForTelemetry = { res -> "FreeLLMAPI (${provider.name} • ${res.modelUsed})" },
+                fallbackNotice = fallbackNotice
             )
             if (resolved.result != null) {
                 providerCooldownUntilMs.remove(provider.id)
@@ -359,7 +374,8 @@ class UnifiedAiEngine(
     private suspend fun handleFreeLlmAttempt(
         attempt: Result<FreeLlmChatResult>,
         repairCall: suspend (String) -> Result<FreeLlmChatResult>,
-        labelForTelemetry: (FreeLlmChatResult) -> String
+        labelForTelemetry: (FreeLlmChatResult) -> String,
+        fallbackNotice: String? = null
     ): FreeLlmAttemptResolution {
         if (attempt.isFailure) {
             val reason = attempt.exceptionOrNull()?.localizedMessage ?: "Connessione non riuscita"
@@ -386,7 +402,7 @@ class UnifiedAiEngine(
                 totalEstimatedTokens = it.totalEstimatedTokens + res.totalTokens,
                 freeLlmRequests = it.freeLlmRequests + 1,
                 lastProviderLabel = labelForTelemetry(res),
-                lastFallbackNotice = null
+                lastFallbackNotice = fallbackNotice
             )
         }
         return FreeLlmAttemptResolution(result = res.content)

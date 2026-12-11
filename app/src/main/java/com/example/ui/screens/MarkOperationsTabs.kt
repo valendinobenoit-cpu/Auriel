@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Save
@@ -331,7 +332,12 @@ fun LazyListScope.markConnectorsSection(
             onTestActiveEngine = onTestActiveAiEngine,
             onToggleInAppProvider = onToggleInAppProvider,
             onTestInAppProvider = onTestInAppProvider,
-            onPromoteInAppProvider = onPromoteInAppProvider
+            onPromoteInAppProvider = onPromoteInAppProvider,
+            onAddAndTestInAppProvider = onAddAndTestInAppProvider,
+            onRemoveInAppProvider = onRemoveInAppProvider,
+            onSaveFreeLlm = onSaveFreeLlm,
+            onTestFreeLlm = onTestFreeLlm,
+            onAutoDiscoverFreeLlm = onAutoDiscoverFreeLlm
         )
     }
     item {
@@ -350,9 +356,17 @@ private fun IntegratedAiRouterPanel(
     onTestActiveEngine: () -> Unit,
     onToggleInAppProvider: (providerId: String, enabled: Boolean) -> Unit,
     onTestInAppProvider: (InAppFreeLlmProvider) -> Unit,
-    onPromoteInAppProvider: (providerId: String) -> Unit
+    onPromoteInAppProvider: (providerId: String) -> Unit,
+    onAddAndTestInAppProvider: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit,
+    onRemoveInAppProvider: (providerId: String) -> Unit,
+    onSaveFreeLlm: (FreeLlmConfig) -> Unit,
+    onTestFreeLlm: (String, String) -> Unit,
+    onAutoDiscoverFreeLlm: (String) -> Unit
 ) {
     var showProviders by remember { mutableStateOf(false) }
+    var showExternalGateway by remember { mutableStateOf(false) }
+    var showKeyDialog by remember { mutableStateOf(false) }
+    var editingProvider by remember { mutableStateOf<InAppFreeLlmProvider?>(null) }
     var presetSearch by remember { mutableStateOf("") }
 
     val filteredProviders = remember(initial.inAppProviders, presetSearch) {
@@ -453,28 +467,71 @@ private fun IntegratedAiRouterPanel(
         }
 
         Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    editingProvider = null
+                    showKeyDialog = true
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("add_provider_key_button")
+            ) {
+                Icon(Icons.Outlined.Key, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("+ Aggiungi chiave", color = EmeraldVerified)
+            }
+            OutlinedButton(
+                onClick = { showProviders = !showProviders },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("toggle_freellmapi_router_list_button")
+            ) {
+                Icon(Icons.Outlined.Hub, contentDescription = null, tint = IceBlue, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (showProviders) "Nascondi AI (${initial.activeInAppProviders.size})"
+                    else "Router (${initial.activeInAppProviders.size} attive)",
+                    color = IceBlue
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
         OutlinedButton(
-            onClick = { showProviders = !showProviders },
+            onClick = { showExternalGateway = !showExternalGateway },
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("toggle_freellmapi_router_list_button")
+                .height(48.dp)
+                .testTag("toggle_external_gateway_button")
         ) {
-            Icon(Icons.Outlined.Hub, contentDescription = null, tint = IceBlue, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
             Text(
-                text = if (showProviders) {
-                    "Nascondi Router FreeLLMAPI (${initial.activeInAppProviders.size} attive su ${initial.inAppProviders.size})"
-                } else {
-                    "Mostra Router FreeLLMAPI (${initial.activeInAppProviders.size} AI Anonime attive)"
-                },
-                color = IceBlue
+                text = if (showExternalGateway) "Nascondi Gateway Esterno (:3001)"
+                else if (initial.hasExternalServerConfigured) "Gateway Esterno Attivo (${initial.baseUrl})"
+                else "Collega Gateway FreeLLMAPI Esterno (Termux / PC)",
+                color = BrushedSilver
+            )
+        }
+
+        if (showExternalGateway) {
+            Spacer(Modifier.height(8.dp))
+            ExternalFreeLlmGatewayForm(
+                initial = initial,
+                onSave = onSaveFreeLlm,
+                onTest = onTestFreeLlm,
+                onAutoDiscover = onAutoDiscoverFreeLlm
             )
         }
 
         if (showProviders) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Sempre disponibili senza chiave (Piano Gratuito Anonimo): Kilo, Pollinations, OVHcloud AI e AI Horde. Gli altri provider richiedono una API Key personale e restano spenti di default.",
+                text = "Sempre disponibili senza chiave (Piano Gratuito Anonimo): Kilo, Pollinations, OVHcloud AI e AI Horde. Puoi aggiungere una tua chiave gratuita su qualsiasi provider con il tasto Chiave.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MutedSilver
             )
@@ -482,7 +539,7 @@ private fun IntegratedAiRouterPanel(
             OutlinedTextField(
                 value = presetSearch,
                 onValueChange = { presetSearch = it },
-                label = { Text("Filtra tra le ${FreeLlmProviderCatalog.presets.size} AI (es. Kilo, Pollinations, OVH, AI Horde...)") },
+                label = { Text("Filtra tra le ${FreeLlmProviderCatalog.presets.size} AI (es. Kilo, Pollinations, OVH, Gemini, Groq...)") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -493,7 +550,7 @@ private fun IntegratedAiRouterPanel(
                 filteredProviders.forEachIndexed { idx, prov ->
                     val isAnonymous = FreeLlmProviderCatalog.allowsKeyless(prov.presetId)
                     val statusText = when {
-                        prov.apiKey.isNotBlank() -> "${prov.modelId} • Chiave Secrets attiva"
+                        prov.apiKey.isNotBlank() -> "${prov.modelId} • Chiave attiva"
                         isAnonymous -> "${prov.modelId} • PIANO GRATUITO ANONIMO"
                         else -> "${prov.modelId} • Richiede API Key"
                     }
@@ -530,7 +587,9 @@ private fun IntegratedAiRouterPanel(
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -556,11 +615,46 @@ private fun IntegratedAiRouterPanel(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Testa", color = EmeraldVerified)
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    editingProvider = prov
+                                    showKeyDialog = true
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Key,
+                                    contentDescription = "Imposta API Key",
+                                    tint = IceBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (prov.apiKey.isNotBlank()) "Modifica" else "Chiave", color = IceBlue)
+                            }
+                            if (prov.apiKey.isNotBlank() || !prov.id.startsWith("builtin_")) {
+                                OutlinedButton(onClick = { onRemoveInAppProvider(prov.id) }) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Rimuovi chiave",
+                                        tint = CoralAlert,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Rimuovi", color = CoralAlert)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showKeyDialog) {
+        AddOrEditProviderKeyDialog(
+            editingProvider = editingProvider,
+            onDismiss = { showKeyDialog = false },
+            onSaveAndTest = onAddAndTestInAppProvider
+        )
     }
 }
 
