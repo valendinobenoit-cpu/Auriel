@@ -22,12 +22,23 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.model.VoiceGender
 import com.example.model.VoiceToneStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.sin
 
 private const val TAG = "AurelVoiceEngine"
 
@@ -88,8 +99,17 @@ class AurelVoiceEngine(
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val elevenLabsClient = ElevenLabsTtsClient(appContext = appContext)
+    private var elevenLabsConfig = ElevenLabsVoiceConfig()
+    private var activeElevenLabsJob: Job? = null
+    private var ttsPulseJob: Job? = null
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var cachedItalianVoice: Voice? = null
+    private var cachedVoiceGender: VoiceGender? = null
+    private var cachedVoiceOnline: Boolean? = null
     private var speechRecognizer: SpeechRecognizer? = null
 
     private var currentGender = VoiceGender.MALE
@@ -98,6 +118,7 @@ class AurelVoiceEngine(
     private var lastSpokenText: String? = null
     private var lastToneStyle = VoiceToneStyle.WARM_CALM
     private var finalUtteranceId: String? = null
+    private val warmupUtteranceId = "aurel_tts_warmup"
 
     private var wakeWordModeActive = false
     private var wakePausedByCoordinator = false
@@ -148,15 +169,21 @@ class AurelVoiceEngine(
                 val res = tts?.setLanguage(Locale.forLanguageTag("it-IT"))
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA &&
                     res != TextToSpeech.LANG_NOT_SUPPORTED
+                refreshCachedVoice(force = true)
                 applyVoiceProfile(currentGender)
+                // Warm up the TTS binder silently so the very first spoken reply launches immediately
+                tts?.playSilentUtterance(1L, TextToSpeech.QUEUE_FLUSH, warmupUtteranceId)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
+                        if (utteranceId == warmupUtteranceId) return
                         _isSpeaking.value = true
-                        _audioLevel.value = 0.65f
+                        startTtsOrganicPulse()
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        if (utteranceId == warmupUtteranceId) return
                         if (utteranceId == null || utteranceId == finalUtteranceId) {
+                            stopTtsOrganicPulse()
                             _isSpeaking.value = false
                             _audioLevel.value = 0f
                             mainHandler.post {
@@ -172,7 +199,9 @@ class AurelVoiceEngine(
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        if (utteranceId == warmupUtteranceId) return
                         if (utteranceId == null || utteranceId == finalUtteranceId) {
+                            stopTtsOrganicPulse()
                             _isSpeaking.value = false
                             _audioLevel.value = 0f
                             mainHandler.post {
@@ -192,15 +221,89 @@ class AurelVoiceEngine(
         }
     }
 
+    private fun startTtsOrganicPulse() {
+        if (ttsPulseJob?.isActive == true) return
+        ttsPulseJob = engineScope.launch(Dispatchers.Default) {
+            var phase = 0.0
+            while (isActive && _isSpeaking.value) {
+                phase += 0.36
+                _audioLevel.value = (0.36f + 0.32f * abs(sin(phase)).toFloat()).coerceIn(0.18f, 0.88f)
+                delay(45L)
+            }
+        }
+    }
+
+    private fun stopTtsOrganicPulse() {
+        ttsPulseJob?.cancel()
+        ttsPulseJob = null
+    }
+
     fun setVoiceGender(gender: VoiceGender) {
+        val changed = currentGender != gender
         currentGender = gender
         if (ttsReady) {
+            if (changed) refreshCachedVoice(force = true)
             applyVoiceProfile(gender)
         }
     }
 
     fun setVolumePercent(volumePercent: Int) {
         currentVolume = (volumePercent.coerceIn(10, 100) / 100f)
+    }
+
+    fun setElevenLabsConfig(config: ElevenLabsVoiceConfig) {
+        elevenLabsConfig = config
+    }
+
+    fun activeVoiceSummary(): String =
+        if (elevenLabsConfig.isConfigured) {
+            "ElevenLabs Flash v2.5 (~0,5s) • ${elevenLabsConfig.voiceNameFor(currentGender)}"
+        } else {
+            val cachedName = cachedItalianVoice?.name
+            if (!cachedName.isNullOrBlank()) "Voce Neurale ($cachedName)" else "Voce Neurale IT (Ultra-Rapida)"
+        }
+
+    suspend fun testElevenLabsVoice(
+        gender: VoiceGender,
+        sampleText: String,
+        configOverride: ElevenLabsVoiceConfig? = null
+    ): Result<String> {
+        val cfg = configOverride ?: elevenLabsConfig
+        if (!cfg.isConfigured) {
+            return Result.failure(IllegalStateException("Inserisca prima una chiave API ElevenLabs valida."))
+        }
+        interruptSpeech()
+        if (!isBackgroundEngine) {
+            AurelMicCoordinator.onForegroundMicAcquired()
+        }
+        cancelPendingWakeRestart()
+        stopListeningInternal(destroyRecognizer = false)
+
+        _isSpeaking.value = true
+        val t0 = System.currentTimeMillis()
+        var firstAudioMs: Long? = null
+        val res = elevenLabsClient.streamSpeak(
+            text = sampleText,
+            gender = gender,
+            toneStyle = VoiceToneStyle.WARM_CALM,
+            config = cfg,
+            volume = currentVolume,
+            onFirstAudioStarted = {
+                if (firstAudioMs == null) firstAudioMs = System.currentTimeMillis() - t0
+                _isSpeaking.value = true
+            },
+            onAudioLevel = { rms -> _audioLevel.value = rms }
+        )
+        _isSpeaking.value = false
+        _audioLevel.value = 0f
+        if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+            AurelMicCoordinator.onForegroundMicReleased()
+        }
+        return res.map { mode ->
+            val lat = firstAudioMs ?: (System.currentTimeMillis() - t0)
+            val label = cfg.voiceNameFor(gender)
+            "$label riprodotta in ${lat}ms ($mode)"
+        }
     }
 
     private fun isDeviceOnline(): Boolean {
@@ -210,24 +313,43 @@ class AurelVoiceEngine(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    private fun refreshCachedVoice(force: Boolean = false) {
+        val engine = tts ?: return
+        val online = isDeviceOnline()
+        if (!force && cachedVoiceGender == currentGender && cachedVoiceOnline == online && cachedItalianVoice != null) {
+            return
+        }
+        runCatching {
+            val allVoices = engine.voices.orEmpty().toList()
+            val selected = selectBestItalianVoice(
+                voices = allVoices,
+                gender = currentGender,
+                allowNetworkVoices = online
+            )
+            if (selected != null) {
+                cachedItalianVoice = selected
+                cachedVoiceGender = currentGender
+                cachedVoiceOnline = online
+                engine.voice = selected
+            }
+        }
+    }
+
     private fun applyVoiceProfile(gender: VoiceGender, pitchDelta: Float = 0f, rateDelta: Float = 0f) {
         val engine = tts ?: return
         try {
-            val allVoices = engine.voices.orEmpty().toList()
-            val targetVoice = selectBestItalianVoice(
-                voices = allVoices,
-                gender = gender,
-                allowNetworkVoices = isDeviceOnline()
-            )
-            if (targetVoice != null) {
-                engine.voice = targetVoice
+            refreshCachedVoice(force = false)
+            cachedItalianVoice?.let {
+                if (engine.voice?.name != it.name) {
+                    engine.voice = it
+                }
             }
 
-            // Natural human pitch & cadence (avoid unnaturally deep or fast robotic values)
-            val basePitch = if (gender == VoiceGender.MALE) 0.96f else 1.04f
-            val baseRate = if (gender == VoiceGender.MALE) 1.00f else 1.01f
-            engine.setPitch((basePitch * currentToneStyle.pitchMultiplier + pitchDelta).coerceIn(0.80f, 1.25f))
-            engine.setSpeechRate((baseRate * currentToneStyle.rateMultiplier + rateDelta).coerceIn(0.82f, 1.22f))
+            // Super-human Italian cadence: warm natural baritone/soprano without robotic sluggishness
+            val basePitch = if (gender == VoiceGender.MALE) 0.94f else 1.03f
+            val baseRate = if (gender == VoiceGender.MALE) 1.04f else 1.05f
+            engine.setPitch((basePitch * currentToneStyle.pitchMultiplier + pitchDelta).coerceIn(0.82f, 1.24f))
+            engine.setSpeechRate((baseRate * currentToneStyle.rateMultiplier + rateDelta).coerceIn(0.88f, 1.24f))
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply custom TTS voice profile", e)
         }
@@ -250,16 +372,18 @@ class AurelVoiceEngine(
             onFinished?.invoke()
             return
         }
+
+        // Stop any previous ElevenLabs stream or TTS utterance before starting the new turn
+        activeElevenLabsJob?.cancel()
+        activeElevenLabsJob = null
+        elevenLabsClient.stopPlayback()
+        stopTtsOrganicPulse()
+        tts?.stop()
+
         lastSpokenText = clean
         lastToneStyle = toneStyle
         currentToneStyle = toneStyle
         onSpeechFinishedCallback = onFinished
-
-        if (!ttsReady) {
-            onSpeechFinishedCallback = null
-            onFinished?.invoke()
-            return
-        }
 
         if (!isBackgroundEngine) {
             AurelMicCoordinator.onForegroundMicAcquired()
@@ -268,6 +392,60 @@ class AurelVoiceEngine(
         // Stop active mic before speaking so Aurel doesn't listen to itself
         stopListeningInternal(destroyRecognizer = false)
 
+        val cfg = elevenLabsConfig
+        if (cfg.isConfigured && isDeviceOnline()) {
+            _isSpeaking.value = true
+            _audioLevel.value = 0.28f
+            activeElevenLabsJob = engineScope.launch {
+                val res = elevenLabsClient.streamSpeak(
+                    text = clean,
+                    gender = currentGender,
+                    toneStyle = toneStyle,
+                    config = cfg,
+                    volume = currentVolume,
+                    onFirstAudioStarted = { _isSpeaking.value = true },
+                    onAudioLevel = { rms -> _audioLevel.value = rms }
+                )
+                if (res.isSuccess) {
+                    _isSpeaking.value = false
+                    _audioLevel.value = 0f
+                    val cb = onSpeechFinishedCallback
+                    onSpeechFinishedCallback = null
+                    if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                        AurelMicCoordinator.onForegroundMicReleased()
+                    }
+                    cb?.invoke()
+                } else {
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException) {
+                        return@launch
+                    }
+                    Log.w(TAG, "ElevenLabs stream failed (${err?.message}); falling back to neural local TTS")
+                    _isSpeaking.value = false
+                    _audioLevel.value = 0f
+                    speakWithAndroidTts(clean, toneStyle)
+                }
+            }
+            return
+        }
+
+        speakWithAndroidTts(clean, toneStyle)
+    }
+
+    private fun speakWithAndroidTts(clean: String, toneStyle: VoiceToneStyle) {
+        if (!ttsReady) {
+            _isSpeaking.value = false
+            _audioLevel.value = 0f
+            val cb = onSpeechFinishedCallback
+            onSpeechFinishedCallback = null
+            if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                AurelMicCoordinator.onForegroundMicReleased()
+            }
+            cb?.invoke()
+            return
+        }
+
+        refreshCachedVoice(force = false)
         val segments = splitIntoNaturalSegments(clean)
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
@@ -280,11 +458,11 @@ class AurelVoiceEngine(
             val isLast = index == segments.lastIndex
             val trimmed = segment.trim()
             val pitchInflection = when {
-                trimmed.endsWith("?") -> 0.03f
-                trimmed.endsWith("!") -> 0.015f
+                trimmed.endsWith("?") -> 0.035f
+                trimmed.endsWith("!") -> 0.018f
                 else -> 0f
             }
-            val rateInflection = if (trimmed.endsWith("?")) 0.01f else 0f
+            val rateInflection = if (trimmed.endsWith("?")) 0.015f else 0f
             applyVoiceProfile(currentGender, pitchDelta = pitchInflection, rateDelta = rateInflection)
 
             val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
@@ -292,8 +470,9 @@ class AurelVoiceEngine(
             tts?.speak(trimmed, queueMode, params, uttId)
             if (!isLast) {
                 val pauseDuration = when {
-                    trimmed.endsWith("?") || trimmed.endsWith("!") || trimmed.endsWith(".") -> toneStyle.pauseMs
-                    else -> (toneStyle.pauseMs * 0.55f).toLong().coerceAtLeast(120L)
+                    trimmed.endsWith("?") || trimmed.endsWith("!") || trimmed.endsWith(".") ->
+                        toneStyle.pauseMs.coerceAtMost(240L)
+                    else -> (toneStyle.pauseMs * 0.45f).toLong().coerceIn(95L, 160L)
                 }
                 tts?.playSilentUtterance(pauseDuration, TextToSpeech.QUEUE_ADD, UUID.randomUUID().toString())
             }
@@ -303,6 +482,10 @@ class AurelVoiceEngine(
     fun interruptSpeech() {
         onSpeechFinishedCallback = null
         finalUtteranceId = null
+        activeElevenLabsJob?.cancel()
+        activeElevenLabsJob = null
+        elevenLabsClient.stopPlayback()
+        stopTtsOrganicPulse()
         if (_isSpeaking.value) {
             tts?.stop()
             _isSpeaking.value = false
@@ -602,12 +785,12 @@ class AurelVoiceEngine(
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (isWakeLoop) 5 else 1)
             if (isWakeLoop) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
             } else {
-                // Give conversational speech a natural human breathing room before closing
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1750L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1250L)
+                // Snappy (~0.5s feel) natural endpoint detection without clipping conversational pauses
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
             }
         }
 
@@ -784,8 +967,10 @@ class AurelVoiceEngine(
     fun release() {
         unregisterRecordingMonitor()
         cancelPendingWakeRestart()
+        interruptSpeech()
         stopListening()
         AurelMicCoordinator.unregister(this, isBackgroundEngine)
+        engineScope.cancel()
         tts?.stop()
         tts?.shutdown()
         tts = null
@@ -876,20 +1061,31 @@ class AurelVoiceEngine(
         ): Int {
             val n = voice.name.lowercase(Locale.ROOT)
             var score = voice.quality
-            if ("wavenet" in n || "neural" in n || "studio" in n || "chirp" in n || "journey" in n) {
-                score += 450
+            if ("chirp" in n || "studio" in n || "journey" in n || "neural" in n || "wavenet" in n || "hd" in n) {
+                score += 520
+            }
+            if ("natural" in n || "enhanced" in n || "v2" in n || "kda" in n) {
+                score += 240
             }
             if ("network" in n && allowNetworkVoices) {
-                score += 220
+                score += 180
             }
             if ("local" in n && !allowNetworkVoices) {
                 score += 180
             }
-            if ("espeak" in n || "pico" in n || "low" in n) {
-                score -= 500
+            if ("espeak" in n || "pico" in n || "-low" in n || "_low" in n) {
+                score -= 600
             }
-            val maleHints = listOf("male", "itm", "uomo", "luca", "diego", "it-it-x-itd", "it-it-x-itc", "gmn", "francesco", "matteo")
-            val femaleHints = listOf("female", "itf", "donna", "elsa", "alice", "it-it-x-ita", "it-it-x-itb", "chiara", "giulia", "sofia")
+            val maleHints = listOf(
+                "male", "masc", "itm", "uomo", "luca", "diego", "marco", "giorgio",
+                "cosimo", "roberto", "alessandro", "it-it-x-itd", "it-it-x-itc", "gmn",
+                "francesco", "matteo"
+            )
+            val femaleHints = listOf(
+                "female", "fem", "itf", "donna", "elsa", "alice", "chiara", "giulia",
+                "sofia", "federica", "paola", "silvia", "it-it-x-ita", "it-it-x-itb",
+                "it-it-x-kda"
+            )
             val matchesGender = when (gender) {
                 VoiceGender.MALE -> maleHints.any { it in n }
                 VoiceGender.FEMALE -> femaleHints.any { it in n }
@@ -898,8 +1094,8 @@ class AurelVoiceEngine(
                 VoiceGender.MALE -> femaleHints.any { it in n }
                 VoiceGender.FEMALE -> maleHints.any { it in n }
             }
-            if (matchesGender) score += 300
-            if (oppositeGender) score -= 250
+            if (matchesGender) score += 650
+            if (oppositeGender) score -= 600
             return score
         }
     }

@@ -25,9 +25,13 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiEngineMode
 import com.example.ai.PrivacyConsentConfig
@@ -60,6 +66,8 @@ import com.example.model.ButlerMemory
 import com.example.model.ButlerProfile
 import com.example.model.MemoryCategory
 import com.example.model.VoiceGender
+import com.example.voice.ElevenLabsVoiceCatalog
+import com.example.voice.ElevenLabsVoiceConfig
 import com.example.ui.components.DeviceControlAndBackgroundSection
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.SectionBadge
@@ -108,6 +116,11 @@ fun MemoryAndIdentityScreen(
     onUpdatePrivacyConfig: (PrivacyConsentConfig) -> Unit = {},
     onOpenPrivacyPolicy: () -> Unit = {},
     onOpenConsentBanner: () -> Unit = {},
+    elevenLabsConfig: ElevenLabsVoiceConfig = ElevenLabsVoiceConfig(),
+    elevenLabsStatus: String? = null,
+    isTestingVoice: Boolean = false,
+    onSaveElevenLabsConfig: (ElevenLabsVoiceConfig, Boolean) -> Unit = { _, _ -> },
+    onTestVoice: (VoiceGender, ElevenLabsVoiceConfig) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -134,6 +147,25 @@ fun MemoryAndIdentityScreen(
     var controllerEmail by remember { mutableStateOf(privacyConfig.dataControllerEmail) }
     var controllerVat by remember { mutableStateOf(privacyConfig.dataControllerVat) }
     var isCommercialEntity by remember { mutableStateOf(privacyConfig.isCommercialEntity) }
+
+    var elEnabled by remember { mutableStateOf(elevenLabsConfig.enabled) }
+    var elApiKey by remember { mutableStateOf(elevenLabsConfig.apiKey) }
+    var elMaleId by remember { mutableStateOf(elevenLabsConfig.maleVoiceId) }
+    var elMaleName by remember { mutableStateOf(elevenLabsConfig.maleVoiceName) }
+    var elFemaleId by remember { mutableStateOf(elevenLabsConfig.femaleVoiceId) }
+    var elFemaleName by remember { mutableStateOf(elevenLabsConfig.femaleVoiceName) }
+    var showElApiKey by remember { mutableStateOf(false) }
+
+    LaunchedEffect(elevenLabsConfig) {
+        elEnabled = elevenLabsConfig.enabled
+        if (elevenLabsConfig.apiKey.isNotBlank() && elApiKey.isBlank()) {
+            elApiKey = elevenLabsConfig.apiKey
+        }
+        elMaleId = elevenLabsConfig.maleVoiceId
+        elMaleName = elevenLabsConfig.maleVoiceName
+        elFemaleId = elevenLabsConfig.femaleVoiceId
+        elFemaleName = elevenLabsConfig.femaleVoiceName
+    }
 
     LaunchedEffect(privacyConfig) {
         if (controllerName.isEmpty() && privacyConfig.dataControllerName.isNotEmpty()) {
@@ -453,6 +485,199 @@ fun MemoryAndIdentityScreen(
                         Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Salva Identità e Preferenze")
+                    }
+                }
+            }
+
+            // Ultra-Low-Latency Super-Human Voice Engine (ElevenLabs Flash v2.5 ~0.5s + Neural Fallback)
+            item {
+                val draftElConfig = elevenLabsConfig.copy(
+                    enabled = elEnabled,
+                    apiKey = elApiKey.trim(),
+                    maleVoiceId = elMaleId.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_MALE_VOICE_ID },
+                    maleVoiceName = elMaleName.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_MALE_VOICE_NAME },
+                    femaleVoiceId = elFemaleId.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_FEMALE_VOICE_ID },
+                    femaleVoiceName = elFemaleName.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_FEMALE_VOICE_NAME }
+                )
+                GlassPanel(highlighted = draftElConfig.isConfigured) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, tint = IceBlue, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Motore Voce Super-Umana (~0,5s)", style = MaterialTheme.typography.titleMedium, color = PureWhite)
+                        }
+                        Switch(
+                            checked = elEnabled,
+                            onCheckedChange = { elEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBlack, checkedTrackColor = EmeraldVerified),
+                            modifier = Modifier.testTag("elevenlabs_enabled_switch")
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    SectionBadge(
+                        label = if (draftElConfig.isConfigured) {
+                            "ElevenLabs Flash v2.5 attivo • Streaming ~0,5s"
+                        } else {
+                            "Voce Neurale HD Locale attiva (~0,5s) • Nessuna chiave richiesta"
+                        },
+                        accent = if (draftElConfig.isConfigured) EmeraldVerified else IceBlue
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Con una chiave ElevenLabs, Aurel usa streaming audio diretto in tempo reale (~0,5s) con voci umane dedicate per Uomo e Donna. Senza chiave o offline, usa automaticamente la Voce Neurale HD locale ottimizzata.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BrushedSilver
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = elApiKey,
+                        onValueChange = { elApiKey = it },
+                        label = { Text("Chiave API ElevenLabs (opzionale, o da Secrets)") },
+                        singleLine = true,
+                        visualTransformation = if (showElApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showElApiKey = !showElApiKey }) {
+                                Icon(
+                                    imageVector = if (showElApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showElApiKey) "Nascondi chiave ElevenLabs" else "Mostra chiave ElevenLabs",
+                                    tint = BrushedSilver
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("elevenlabs_api_key_input")
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("VOCE MASCHILE ELEVENLABS", style = MaterialTheme.typography.labelSmall, color = IceBlue)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val maleChoices = buildList {
+                            addAll(ElevenLabsVoiceCatalog.malePresets)
+                            if (elMaleId.isNotBlank() && none { it.first == elMaleId }) {
+                                add(0, elMaleId to elMaleName.ifBlank { "Voce Uomo Rilevata" })
+                            }
+                        }
+                        maleChoices.forEach { (id, label) ->
+                            FilterChip(
+                                selected = elMaleId == id,
+                                onClick = {
+                                    elMaleId = id
+                                    elMaleName = label
+                                },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = IceBlue,
+                                    selectedLabelColor = ObsidianBlack,
+                                    containerColor = SurfaceElevated,
+                                    labelColor = BrushedSilver
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("VOCE FEMMINILE ELEVENLABS", style = MaterialTheme.typography.labelSmall, color = IceBlue)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val femaleChoices = buildList {
+                            addAll(ElevenLabsVoiceCatalog.femalePresets)
+                            if (elFemaleId.isNotBlank() && none { it.first == elFemaleId }) {
+                                add(0, elFemaleId to elFemaleName.ifBlank { "Voce Donna Rilevata" })
+                            }
+                        }
+                        femaleChoices.forEach { (id, label) ->
+                            FilterChip(
+                                selected = elFemaleId == id,
+                                onClick = {
+                                    elFemaleId = id
+                                    elFemaleName = label
+                                },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = IceBlue,
+                                    selectedLabelColor = ObsidianBlack,
+                                    containerColor = SurfaceElevated,
+                                    labelColor = BrushedSilver
+                                )
+                            )
+                        }
+                    }
+
+                    if (!elevenLabsStatus.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = elevenLabsStatus,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (elevenLabsStatus.contains("fallita", ignoreCase = true) ||
+                                elevenLabsStatus.contains("non disponibile", ignoreCase = true)
+                            ) AmberForecast else EmeraldVerified
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { onSaveElevenLabsConfig(draftElConfig, elApiKey.isNotBlank()) },
+                        enabled = !isTestingVoice,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified, contentColor = ObsidianBlack),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_elevenlabs_button")
+                    ) {
+                        Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (elApiKey.isNotBlank()) "Connetti ElevenLabs & Rileva Voci"
+                            else "Salva Configurazione Voce"
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onTestVoice(VoiceGender.MALE, draftElConfig) },
+                            enabled = !isTestingVoice,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_male_voice_button")
+                        ) {
+                            Icon(Icons.Outlined.GraphicEq, contentDescription = "Testa voce maschile", tint = IceBlue, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Testa Uomo", color = IceBlue)
+                        }
+                        OutlinedButton(
+                            onClick = { onTestVoice(VoiceGender.FEMALE, draftElConfig) },
+                            enabled = !isTestingVoice,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_female_voice_button")
+                        ) {
+                            Icon(Icons.Outlined.GraphicEq, contentDescription = "Testa voce femminile", tint = IceBlue, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Testa Donna", color = IceBlue)
+                        }
                     }
                 }
             }

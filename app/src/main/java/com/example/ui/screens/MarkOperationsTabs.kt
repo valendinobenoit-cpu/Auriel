@@ -364,7 +364,14 @@ private fun IntegratedAiRouterPanel(
                 it.modelId.contains(q, ignoreCase = true)
         }
     }
-    val keyedCount = initial.activeInAppProviders.count { it.apiKey.isNotBlank() }
+    val keyedCount = initial.activeInAppProviders.count {
+        it.apiKey.isNotBlank() || it.baseUrl.startsWith("http://")
+    }
+    val anonCount = initial.activeInAppProviders.count {
+        it.apiKey.isBlank() &&
+            !it.baseUrl.startsWith("http://") &&
+            FreeLlmProviderCatalog.allowsKeyless(it.presetId)
+    }
 
     GlassPanel(highlighted = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -378,7 +385,7 @@ private fun IntegratedAiRouterPanel(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Scegli il motore AI attivo nell'app. In modalità Auto usa i provider FreeLLMAPI disponibili con fallback automatico su Gemini AI integrato (zero chiavi richieste).",
+            text = "Di default FreeLLMAPI attiva solo le 4 AI con Piano Gratuito Anonimo senza chiave (Kilo, Pollinations, OVHcloud AI, AI Horde); i provider che richiedono API Key restano disattivati finché non aggiungi la chiave.",
             style = MaterialTheme.typography.bodyMedium,
             color = BrushedSilver
         )
@@ -414,9 +421,9 @@ private fun IntegratedAiRouterPanel(
         ) {
             SectionBadge(
                 label = when (initial.engineMode) {
-                    AiEngineMode.AUTO -> "Auto • Gemini Pronto + ${initial.activeInAppProviders.size} AI"
+                    AiEngineMode.AUTO -> "Auto • $anonCount AI Anonime + Gemini"
                     AiEngineMode.GEMINI_ONLY -> "Gemini AI Integrato • Sempre Attivo"
-                    AiEngineMode.FREELMMAPI_ONLY -> "FreeLLMAPI Router (${initial.activeInAppProviders.size} AI • $keyedCount chiavi)"
+                    AiEngineMode.FREELMMAPI_ONLY -> "FreeLLMAPI • $anonCount Anonime ($keyedCount con chiave)"
                 },
                 accent = EmeraldVerified
             )
@@ -456,9 +463,9 @@ private fun IntegratedAiRouterPanel(
             Spacer(Modifier.width(6.dp))
             Text(
                 text = if (showProviders) {
-                    "Nascondi Router FreeLLMAPI (${initial.inAppProviders.size} AI)"
+                    "Nascondi Router FreeLLMAPI (${initial.activeInAppProviders.size} attive su ${initial.inAppProviders.size})"
                 } else {
-                    "Mostra Router FreeLLMAPI (${initial.inAppProviders.size} AI precompilate)"
+                    "Mostra Router FreeLLMAPI (${initial.activeInAppProviders.size} AI Anonime attive)"
                 },
                 color = IceBlue
             )
@@ -467,7 +474,7 @@ private fun IntegratedAiRouterPanel(
         if (showProviders) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Tutti i ${FreeLlmProviderCatalog.presets.size} endpoint di FreeLLMAPI sono precompilati nel router in-app con rotazione automatica su errori o limiti (nessuna ricerca localhost). Per usare singoli provider esterni in modalità solo FreeLLMAPI aggiungi eventuali chiavi nei Secrets di AI Studio.",
+                text = "Sempre disponibili senza chiave (Piano Gratuito Anonimo): Kilo, Pollinations, OVHcloud AI e AI Horde. Gli altri provider richiedono una API Key personale e restano spenti di default.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MutedSilver
             )
@@ -475,7 +482,7 @@ private fun IntegratedAiRouterPanel(
             OutlinedTextField(
                 value = presetSearch,
                 onValueChange = { presetSearch = it },
-                label = { Text("Filtra tra le ${FreeLlmProviderCatalog.presets.size} AI (es. Groq, Mistral, DeepSeek...)") },
+                label = { Text("Filtra tra le ${FreeLlmProviderCatalog.presets.size} AI (es. Kilo, Pollinations, OVH, AI Horde...)") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -484,6 +491,16 @@ private fun IntegratedAiRouterPanel(
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 filteredProviders.forEachIndexed { idx, prov ->
+                    val isAnonymous = FreeLlmProviderCatalog.allowsKeyless(prov.presetId)
+                    val statusText = when {
+                        prov.apiKey.isNotBlank() -> "${prov.modelId} • Chiave Secrets attiva"
+                        isAnonymous -> "${prov.modelId} • PIANO GRATUITO ANONIMO"
+                        else -> "${prov.modelId} • Richiede API Key"
+                    }
+                    val statusColor = when {
+                        prov.apiKey.isNotBlank() || isAnonymous -> EmeraldVerified
+                        else -> MutedSilver
+                    }
                     GlassPanel {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -497,9 +514,9 @@ private fun IntegratedAiRouterPanel(
                                     color = PureWhite
                                 )
                                 Text(
-                                    text = "${prov.modelId} • ${if (prov.apiKey.isNotBlank()) "Chiave Secrets attiva" else "Precompilato nel router"}",
+                                    text = statusText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (prov.apiKey.isNotBlank()) EmeraldVerified else BrushedSilver
+                                    color = statusColor
                                 )
                             }
                             Switch(

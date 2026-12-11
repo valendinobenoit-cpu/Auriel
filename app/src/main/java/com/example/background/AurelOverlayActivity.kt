@@ -137,6 +137,7 @@ class AurelOverlayActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        com.example.ai.configureAppCheck(this, intent)
         if (intent.getBooleanExtra(EXTRA_FROM_POWER_ASSIST, false)) {
             assistTriggerNonce++
         }
@@ -169,7 +170,7 @@ private fun AurelFloatingAssistantSheet(
     val markRepo = remember { MarkCrmRepository(db) }
     val liveIntel = remember { LiveIntelRepository() }
     val prefsStore = remember { IntegrationsPreferencesStore(context.applicationContext) }
-    val unifiedAi = remember { UnifiedAiEngine() }
+    val unifiedAi = remember { UnifiedAiEngine(appContext = context.applicationContext) }
     val aiRepository = remember { ButlerAiRepository(unifiedAi) }
     val aiTelemetry by unifiedAi.telemetry.collectAsStateWithLifecycle()
 
@@ -179,6 +180,11 @@ private fun AurelFloatingAssistantSheet(
         }
         prefsStore.freeLlmConfig.collect { cfg ->
             unifiedAi.updateConfig(cfg)
+        }
+    }
+    LaunchedEffect(prefsStore, voiceEngine) {
+        prefsStore.elevenLabsConfig.collect { cfg ->
+            voiceEngine.setElevenLabsConfig(cfg)
         }
     }
 

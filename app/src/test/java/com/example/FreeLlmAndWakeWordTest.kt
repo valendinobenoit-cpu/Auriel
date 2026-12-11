@@ -128,7 +128,7 @@ class FreeLlmAndWakeWordTest {
 
         assertEquals("https://example.freellm.local/v1", loadedAi.baseUrl)
         assertTrue(loadedAi.isFreeLlmConfigured)
-        assertEquals(49, loadedAi.inAppProviders.size)
+        assertEquals(51, loadedAi.inAppProviders.size)
         assertTrue(loadedBg.alwaysOnEnabled)
         assertTrue(loadedBg.wakeWordEnabled)
     }
@@ -192,7 +192,7 @@ class FreeLlmAndWakeWordTest {
     @Test
     fun `unified ai defaults to integrated Gemini AI and routes zero-config requests without localhost`() = runTest {
         val defaultCfg = FreeLlmConfig()
-        assertEquals(49, defaultCfg.inAppProviders.size)
+        assertEquals(51, defaultCfg.inAppProviders.size)
 
         var capturedUserPrompt = ""
         val engine = com.example.ai.UnifiedAiEngine(
@@ -329,6 +329,14 @@ class FreeLlmAndWakeWordTest {
             "https://models.inference.ai.azure.com",
             FreeLlmApiClient.normalizeBaseV1Url("https://models.inference.ai.azure.com/chat/completions")
         )
+        assertEquals(
+            "https://api.kilo.ai/api/gateway",
+            FreeLlmApiClient.normalizeBaseV1Url("https://api.kilo.ai/api/gateway/chat/completions")
+        )
+        assertEquals(
+            "https://text.pollinations.ai/openai",
+            FreeLlmApiClient.normalizeBaseV1Url("https://text.pollinations.ai/openai")
+        )
     }
 
     @Test
@@ -408,10 +416,10 @@ class FreeLlmAndWakeWordTest {
     }
 
     @Test
-    fun `in-app catalog contains all 49 FreeLLMAPI presets with unique ids and valid urls`() {
+    fun `in-app catalog contains all 51 FreeLLMAPI presets with unique ids and valid urls`() {
         val presets = com.example.ai.FreeLlmProviderCatalog.presets
-        assertEquals(49, presets.size)
-        assertEquals(49, presets.map { it.id }.distinct().size)
+        assertEquals(51, presets.size)
+        assertEquals(51, presets.map { it.id }.distinct().size)
         presets.forEach { preset ->
             val normalized = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl)
             assertTrue(
@@ -652,5 +660,296 @@ class FreeLlmAndWakeWordTest {
         assertTrue(defaultProfile.continuousListening)
         assertTrue(defaultProfile.wakeWordEnabled)
         assertEquals("Aurel", defaultProfile.wakeWord)
+    }
+
+    @Test
+    fun `uninitialized firebase never exposes raw Default FirebaseApp is not initialized error`() = runTest {
+        val client = com.example.ai.FirebaseAiClient()
+        val directRes = client.generateStructuredJson(
+            systemPrompt = "Test",
+            userPrompt = "Ciao"
+        )
+        assertTrue(directRes.isFailure)
+        val msg = directRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(
+            "Expected friendly Italian message without raw FirebaseApp error, got: $msg",
+            !msg.contains("Default FirebaseApp is not initialized") && msg.contains("google-services.json")
+        )
+
+        val engine = com.example.ai.UnifiedAiEngine()
+        engine.updateConfig(FreeLlmConfig(engineMode = AiEngineMode.GEMINI_ONLY))
+        val engineRes = engine.generateStructuredJson(
+            systemPrompt = "Test",
+            userPrompt = "Ciao"
+        )
+        assertTrue(engineRes.isFailure)
+        val engineMsg = engineRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(
+            "Expected friendly Italian engine message without raw FirebaseApp error, got: $engineMsg",
+            !engineMsg.contains("Default FirebaseApp is not initialized")
+        )
+    }
+
+    @Test
+    fun `default freellmapi router activates only the 4 anonymous plan providers and disables unkeyed providers`() {
+        val defaults = com.example.ai.FreeLlmProviderCatalog.defaultInAppProviders()
+        val expectedAnonymousIds = listOf("kilo", "pollinations", "ovh", "aihorde")
+        assertEquals(expectedAnonymousIds, defaults.take(4).map { it.presetId })
+
+        expectedAnonymousIds.forEach { id ->
+            val provider = defaults.first { it.presetId == id }
+            assertTrue("Anonymous provider $id must be enabled by default", provider.enabled)
+            assertTrue(com.example.ai.FreeLlmProviderCatalog.allowsKeyless(id))
+        }
+
+        val unkeyedRequired = defaults.filterNot {
+            com.example.ai.FreeLlmProviderCatalog.allowsKeyless(it.presetId) || it.apiKey.isNotBlank()
+        }
+        assertTrue(unkeyedRequired.isNotEmpty())
+        assertTrue(
+            "Key-required providers without API keys must stay disabled by default",
+            unkeyedRequired.all { !it.enabled && !it.lastConnectionOk }
+        )
+
+        assertEquals("anonymous", com.example.ai.FreeLlmProviderCatalog.defaultAnonymousKey("kilo"))
+        assertEquals("0000000000", com.example.ai.FreeLlmProviderCatalog.defaultAnonymousKey("aihorde"))
+        assertEquals("", com.example.ai.FreeLlmProviderCatalog.defaultAnonymousKey("ovh"))
+    }
+
+    @Test
+    fun `auto and freellmapi modes execute the 4 anonymous providers in order when Firebase is missing`() = runTest {
+        val hitUrls = mutableListOf<String>()
+        val authHeaders = mutableMapOf<String, String?>()
+
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                hitUrls.add(url)
+                authHeaders[url] = req.header("Authorization")
+
+                val (code, json) = when {
+                    url.startsWith("https://api.kilo.ai/") ->
+                        429 to """{"error":"kilo rate limited"}"""
+                    url == "https://text.pollinations.ai/openai/chat/completions" ->
+                        404 to """{"error":"try /openai directly"}"""
+                    url == "https://text.pollinations.ai/openai" ->
+                        503 to """{"error":"pollinations busy"}"""
+                    url.startsWith("https://oai.endpoints.kepler.ai.cloud.ovh.net/") ->
+                        429 to """{"error":"ovh 2 rpm limit"}"""
+                    url == "https://oai.aihorde.net/v1/models" ->
+                        200 to """{"data":[{"id":"aphrodite/llama-3.3-70b"}]}"""
+                    url == "https://oai.aihorde.net/v1/chat/completions" ->
+                        200 to """{"model":"aphrodite/llama-3.3-70b","choices":[{"message":{"content":"{\"spokenReply\":\"Risposta dal piano anonimo AI Horde.\"}"}}],"usage":{"total_tokens":21}}"""
+                    else ->
+                        500 to """{"error":"unexpected $url"}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("Mock")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                json.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(freeLlmClient = FreeLlmApiClient(http = mockHttp))
+        assertEquals("Auto • FreeLLMAPI Anonimo (4 AI)", engine.telemetry.value.lastProviderLabel)
+
+        val res = engine.generateStructuredJson(
+            systemPrompt = "Test",
+            userPrompt = "Ciao Auriel"
+        )
+        assertTrue("Expected anonymous fallback chain to succeed, got: ${res.exceptionOrNull()}", res.isSuccess)
+        assertTrue(res.getOrThrow().contains("AI Horde"))
+        assertTrue(engine.telemetry.value.lastProviderLabel.contains("AI Horde"))
+
+        assertEquals("Bearer anonymous", authHeaders["https://api.kilo.ai/api/gateway/chat/completions"])
+        assertTrue(hitUrls.contains("https://text.pollinations.ai/openai/chat/completions"))
+        assertTrue(hitUrls.contains("https://text.pollinations.ai/openai"))
+        assertEquals(null, authHeaders["https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"])
+        assertEquals("Bearer 0000000000", authHeaders["https://oai.aihorde.net/v1/models"])
+        assertEquals("Bearer 0000000000", authHeaders["https://oai.aihorde.net/v1/chat/completions"])
+    }
+
+    @Test
+    fun `elevenlabs request uses flash v2_5 low-latency pcm streaming and respects tone prosody`() {
+        val cfg = com.example.voice.ElevenLabsVoiceConfig(
+            enabled = true,
+            apiKey = "el_test_key",
+            maleVoiceId = "male_id_123",
+            femaleVoiceId = "female_id_456"
+        )
+        val url = com.example.voice.ElevenLabsTtsClient.buildStreamUrl(
+            voiceId = cfg.voiceIdFor(com.example.model.VoiceGender.MALE),
+            outputFormat = "pcm_24000",
+            optimizeStreamingLatency = cfg.optimizeLatencyLevel
+        )
+        assertTrue(url.contains("/v1/text-to-speech/male_id_123/stream"))
+        assertTrue(url.contains("output_format=pcm_24000"))
+        assertTrue(url.contains("optimize_streaming_latency=4"))
+
+        val jsonStr = com.example.voice.ElevenLabsTtsClient.buildRequestPayloadJson(
+            text = "Buongiorno, signore.",
+            config = cfg,
+            toneStyle = com.example.model.VoiceToneStyle.WARM_CALM
+        )
+        val obj = org.json.JSONObject(jsonStr)
+        assertEquals("eleven_flash_v2_5", obj.getString("model_id"))
+        assertEquals("it", obj.getString("language_code"))
+        val settings = obj.getJSONObject("voice_settings")
+        assertTrue(settings.getBoolean("use_speaker_boost"))
+        val speed = settings.getDouble("speed")
+        assertTrue("Speed must be within 0.7..1.2, got $speed", speed in 0.7..1.2)
+    }
+
+    @Test
+    fun `elevenlabs client streams pcm for male and female voices and discovers native italian pair`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val requestedPaths = mutableListOf<String>()
+        val apiKeysSeen = mutableListOf<String?>()
+
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/voices") { exchange ->
+            apiKeysSeen.add(exchange.requestHeaders.getFirst("xi-api-key"))
+            val body = """
+                {
+                  "voices": [
+                    {
+                      "voice_id": "en_male_1",
+                      "name": "John",
+                      "category": "premade",
+                      "labels": {"gender": "male", "accent": "american", "use_case": "narration"}
+                    },
+                    {
+                      "voice_id": "it_male_marco",
+                      "name": "Marco",
+                      "category": "professional",
+                      "labels": {"gender": "male", "accent": "italian", "use_case": "conversational"},
+                      "verified_languages": [{"language": "it", "locale": "it-IT"}]
+                    },
+                    {
+                      "voice_id": "en_female_1",
+                      "name": "Sarah",
+                      "category": "premade",
+                      "labels": {"gender": "female", "accent": "american"}
+                    },
+                    {
+                      "voice_id": "it_female_chiara",
+                      "name": "Chiara",
+                      "category": "professional",
+                      "labels": {"gender": "female", "accent": "italian", "use_case": "conversational"},
+                      "verified_languages": [{"language": "it", "locale": "it-IT"}]
+                    }
+                  ]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.createContext("/v1/text-to-speech/") { exchange ->
+            requestedPaths.add(exchange.requestURI.toString())
+            apiKeysSeen.add(exchange.requestHeaders.getFirst("xi-api-key"))
+            val pcm = ByteArray(4096) { idx -> if (idx % 2 == 0) 0x20 else 0x10 }
+            exchange.responseHeaders.add("Content-Type", "audio/pcm")
+            exchange.sendResponseHeaders(200, pcm.size.toLong())
+            exchange.responseBody.use { it.write(pcm) }
+        }
+        server.start()
+        try {
+            var writtenBytes = 0
+            val client = com.example.voice.ElevenLabsTtsClient(
+                appContext = context,
+                baseUrl = "http://127.0.0.1:${server.address.port}",
+                sinkFactory = { _, _ ->
+                    object : com.example.voice.PcmAudioSink {
+                        override fun write(buffer: ByteArray, length: Int) {
+                            writtenBytes += length
+                        }
+                        override fun stopAndRelease() {}
+                    }
+                }
+            )
+
+            val discovered = client.discoverBestItalianPair("el_real_key").getOrThrow()
+            assertEquals("it_male_marco", discovered.maleVoiceId)
+            assertEquals("it_female_chiara", discovered.femaleVoiceId)
+            assertEquals(2, discovered.nativeItalianCount)
+
+            val cfg = com.example.voice.ElevenLabsVoiceConfig(
+                enabled = true,
+                apiKey = "el_real_key",
+                maleVoiceId = discovered.maleVoiceId,
+                femaleVoiceId = discovered.femaleVoiceId
+            )
+
+            var started = false
+            var maxLevel = 0f
+            val maleRes = client.streamSpeak(
+                text = "Buongiorno signore.",
+                gender = com.example.model.VoiceGender.MALE,
+                toneStyle = com.example.model.VoiceToneStyle.WARM_CALM,
+                config = cfg,
+                volume = 0.9f,
+                onFirstAudioStarted = { started = true },
+                onAudioLevel = { lvl -> if (lvl > maxLevel) maxLevel = lvl }
+            )
+            assertTrue(maleRes.isSuccess)
+            assertTrue(started)
+            assertTrue(writtenBytes == 4096)
+            assertTrue(requestedPaths.any { it.contains("it_male_marco") && it.contains("output_format=pcm_24000") })
+
+            val femaleRes = client.streamSpeak(
+                text = "Tutto pronto.",
+                gender = com.example.model.VoiceGender.FEMALE,
+                toneStyle = com.example.model.VoiceToneStyle.WARM_CALM,
+                config = cfg,
+                volume = 0.9f,
+                onFirstAudioStarted = {},
+                onAudioLevel = {}
+            )
+            assertTrue(femaleRes.isSuccess)
+            assertTrue(requestedPaths.any { it.contains("it_female_chiara") && it.contains("output_format=pcm_24000") })
+            assertTrue(apiKeysSeen.all { it == "el_real_key" })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `integrations store persists ElevenLabs voice configuration cleanly`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = IntegrationsPreferencesStore(context)
+
+        store.saveElevenLabsConfig(
+            com.example.voice.ElevenLabsVoiceConfig(
+                enabled = true,
+                apiKey = "xi_test_secret",
+                maleVoiceId = "custom_male",
+                maleVoiceName = "Marco IT",
+                femaleVoiceId = "custom_female",
+                femaleVoiceName = "Chiara IT",
+                optimizeLatencyLevel = 4,
+                autoDiscoveredAccountVoices = true
+            )
+        )
+
+        val loaded = store.elevenLabsConfig.first()
+        assertTrue(loaded.isConfigured)
+        assertEquals("xi_test_secret", loaded.apiKey)
+        assertEquals("custom_male", loaded.maleVoiceId)
+        assertEquals("Marco IT", loaded.maleVoiceName)
+        assertEquals("custom_female", loaded.femaleVoiceId)
+        assertEquals("Chiara IT", loaded.femaleVoiceName)
+        assertEquals(4, loaded.optimizeLatencyLevel)
+        assertTrue(loaded.autoDiscoveredAccountVoices)
     }
 }

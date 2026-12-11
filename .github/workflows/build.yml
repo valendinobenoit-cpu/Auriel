@@ -75,14 +75,23 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
               echo "Ripristinato app/google-services.json dal secret GOOGLE_SERVICES_JSON_BASE64."
             else
-              echo "Avviso: app/google-services.json non presente nel repository GitHub; la build continuerà senza plugin google-services (usando FreeLLMAPI). Per abilitare anche Gemini nell'APK compilato su GitHub, carica app/google-services.json o imposta il secret GOOGLE_SERVICES_JSON."
+              echo "::warning::app/google-services.json mancante nel repo GitHub: Gemini AI non sarà attivo in questo APK (solo FreeLLMAPI anonimo). Carica app/google-services.json su GitHub o imposta il secret GOOGLE_SERVICES_JSON."
+              {
+                echo "### Avviso configurazione Gemini AI"
+                echo "\`app/google-services.json\` non è presente nel repository GitHub, quindi questo APK userà solo FreeLLMAPI anonimo."
+                echo "Per avere **Gemini AI attivo al 100%**: sincronizza/carica \`app/google-services.json\` (e \`app/src/main/res/values/firebase_applet_config.xml\`) su GitHub oppure aggiungi il secret \`GOOGLE_SERVICES_JSON\`."
+              } >> "$GITHUB_STEP_SUMMARY" || true
             fi
+          fi
+          if [ -s app/google-services.json ]; then
+            echo "Firebase configurato: app/google-services.json presente (Gemini AI attivo nell'APK)."
           fi
           if [ ! -s .env.example ]; then
             printf '%s\n' \
               'CEREBRAS_API_KEY=UNSET' \
               'COHERE_API_KEY=UNSET' \
               'DEEPSEEK_API_KEY=UNSET' \
+              'ELEVENLABS_API_KEY=UNSET' \
               'FIREWORKS_API_KEY=UNSET' \
               'FREELMMAPI_API_KEY=UNSET' \
               'FREELMMAPI_BASE_URL=UNSET' \

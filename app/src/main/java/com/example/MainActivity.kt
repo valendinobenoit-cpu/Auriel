@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        configureAppCheck(this, intent)
         handleWakeIntent(intent)
     }
 
@@ -177,7 +178,7 @@ private fun MainButlerShell(
     onConsumeWakeAlarm: () -> Unit
 ) {
     val context = LocalContext.current
-    val sharedUnifiedAi = remember(currentUserId) { UnifiedAiEngine() }
+    val sharedUnifiedAi = remember(currentUserId) { UnifiedAiEngine(appContext = context.applicationContext) }
     val sharedPrefsStore = remember(context) { IntegrationsPreferencesStore(context.applicationContext) }
     val appScope = rememberCoroutineScope()
 
@@ -264,6 +265,9 @@ private fun MainButlerShell(
     val alarmScheduleStatus by viewModel.alarmScheduleStatus.collectAsStateWithLifecycle()
     val isBackgroundActive by viewModel.isBackgroundActive.collectAsStateWithLifecycle()
     val capabilities by viewModel.capabilities.collectAsStateWithLifecycle()
+    val elevenLabsConfig by viewModel.elevenLabsConfig.collectAsStateWithLifecycle()
+    val elevenLabsStatus by viewModel.elevenLabsStatus.collectAsStateWithLifecycle()
+    val isTestingVoice by viewModel.isTestingVoice.collectAsStateWithLifecycle()
 
     // MARK AI States
     val markLeadsState by markViewModel.leadsState.collectAsStateWithLifecycle()
@@ -931,7 +935,16 @@ private fun MainButlerShell(
                                     }
                                 },
                                 onOpenPrivacyPolicy = { showPrivacyPolicyDialog = true },
-                                onOpenConsentBanner = { forceShowConsentBanner = true }
+                                onOpenConsentBanner = { forceShowConsentBanner = true },
+                                elevenLabsConfig = elevenLabsConfig,
+                                elevenLabsStatus = elevenLabsStatus,
+                                isTestingVoice = isTestingVoice,
+                                onSaveElevenLabsConfig = { cfg, autoDiscover ->
+                                    viewModel.saveAndDiscoverElevenLabsConfig(cfg, autoDiscover)
+                                },
+                                onTestVoice = { gender, cfg ->
+                                    viewModel.testVoicePreview(gender, cfg)
+                                }
                             )
                         }
                     }

@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -44,7 +45,9 @@ data class FirebaseAiJsonResult(
     val estimatedTokens: Int
 )
 
-class FirebaseAiClient {
+class FirebaseAiClient(
+    private val appContext: Context? = null
+) {
 
     private val aiClient by lazy { Firebase.ai }
 
@@ -121,12 +124,23 @@ class FirebaseAiClient {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL_NAME) }
     }
 
+    private companion object {
+        const val FIREBASE_MISSING_MSG =
+            "Gemini AI non disponibile in questa build: manca google-services.json. " +
+                "Compila l'APK da AI Studio, aggiungi GOOGLE_SERVICES_JSON nei Secrets di GitHub, " +
+                "oppure inserisci una chiave gratuita FreeLLMAPI in Mark AI."
+    }
+
     suspend fun generateStructuredJson(
         systemPrompt: String,
         userPrompt: String,
         historyPairs: List<Pair<String, String>> = emptyList(),
         maxOutputTokens: Int = 4096
     ): Result<FirebaseAiJsonResult> {
+        if (!isFirebaseAppInitialized(appContext)) {
+            Log.w(TAG, "FirebaseApp is not initialized; skipping Gemini AI call.")
+            return Result.failure(IllegalStateException(FIREBASE_MISSING_MSG))
+        }
         return try {
             val useDefault = systemPrompt.isBlank() && maxOutputTokens == 4096
             val primary = if (useDefault) {
@@ -174,7 +188,14 @@ class FirebaseAiClient {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI Logic generation failed", e)
-            Result.failure(e)
+            val msg = e.message.orEmpty()
+            if ("Default FirebaseApp is not initialized" in msg ||
+                ("FirebaseApp" in msg && "initializeApp" in msg)
+            ) {
+                Result.failure(IllegalStateException(FIREBASE_MISSING_MSG, e))
+            } else {
+                Result.failure(e)
+            }
         }
     }
 

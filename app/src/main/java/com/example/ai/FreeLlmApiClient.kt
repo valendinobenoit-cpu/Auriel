@@ -5,11 +5,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.voice.ElevenLabsVoiceCatalog
+import com.example.voice.ElevenLabsVoiceConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,7 +38,7 @@ val Context.integrationsDataStore: DataStore<Preferences> by preferencesDataStor
 enum class AiEngineMode(val labelIt: String) {
     AUTO("Auto (Gemini + FreeLLMAPI)"),
     GEMINI_ONLY("Gemini AI"),
-    FREELMMAPI_ONLY("FreeLLMAPI (49 AI)");
+    FREELMMAPI_ONLY("FreeLLMAPI (Piano Anonimo)");
 
     companion object {
         fun fromRaw(raw: String?): AiEngineMode =
@@ -66,6 +69,12 @@ data class FreeLlmProviderPreset(
 
 object FreeLlmProviderCatalog {
     val presets: List<FreeLlmProviderPreset> = listOf(
+        // 4 provider ufficiali FreeLLMAPI "Sempre disponibile (senza chiave)" — Piano Gratuito Anonimo
+        FreeLlmProviderPreset("kilo", "Kilo", "https://api.kilo.ai/api/gateway", "kilo/auto-free", "Piano gratuito anonimo • api.kilo.ai", allowsKeyless = true),
+        FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Piano gratuito anonimo • pollinations.ai", allowsKeyless = true),
+        FreeLlmProviderPreset("ovh", "OVHcloud AI", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "Meta-Llama-3_3-70B-Instruct", "Piano gratuito anonimo (2 RPM/IP) • ovhcloud.com", allowsKeyless = true),
+        FreeLlmProviderPreset("aihorde", "AI Horde", "https://oai.aihorde.net/v1", "auto", "Piano gratuito anonimo distribuito • aihorde.net", allowsKeyless = true),
+        // Provider con chiave API opzionale (disattivati di default finché non viene inserita una chiave)
         FreeLlmProviderPreset("groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "Gratuito e velocissimo • console.groq.com"),
         FreeLlmProviderPreset("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "llama-3.3-70b", "Free tier ad altissima velocità • cloud.cerebras.ai"),
         FreeLlmProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free", "Modelli :free • openrouter.ai/keys"),
@@ -85,7 +94,6 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("glhf", "GLHF Chat", "https://glhf.chat/api/openai/v1", "hf:meta-llama/Llama-3.3-70B-Instruct", "Free tier modelli open-source • glhf.chat"),
         FreeLlmProviderPreset("kluster", "Kluster AI", "https://api.kluster.ai/v1", "klusterai/Meta-Llama-3.3-70B-Instruct-Turbo", "Crediti gratuiti • platform.kluster.ai"),
         FreeLlmProviderPreset("scaleway", "Scaleway AI", "https://api.scaleway.ai/v1", "llama-3.3-70b-instruct", "Crediti europei gratuiti • console.scaleway.com"),
-        FreeLlmProviderPreset("ovh", "OVHcloud AI", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "Meta-Llama-3_3-70B-Instruct", "AI Endpoints free tier • endpoints.ai.cloud.ovh.net"),
         FreeLlmProviderPreset("novita", "Novita AI", "https://api.novita.ai/v3/openai", "meta-llama/llama-3.3-70b-instruct", "Crediti iniziali gratuiti • novita.ai"),
         FreeLlmProviderPreset("siliconflow", "SiliconFlow", "https://api.siliconflow.com/v1", "Qwen/Qwen2.5-72B-Instruct", "Modelli free-tier • cloud.siliconflow.com"),
         FreeLlmProviderPreset("deepinfra", "DeepInfra", "https://api.deepinfra.com/v1/openai", "meta-llama/Llama-3.3-70B-Instruct", "Crediti di test gratuiti • deepinfra.com"),
@@ -113,13 +121,18 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("aimlapi", "AI/ML API", "https://api.aimlapi.com/v1", "gpt-4o-mini", "Gateway multi-modello • aimlapi.com"),
         FreeLlmProviderPreset("requesty", "Requesty", "https://router.requesty.ai/v1", "openai/gpt-4o-mini", "Router LLM unificato • requesty.ai"),
         FreeLlmProviderPreset("venice", "Venice AI", "https://api.venice.ai/api/v1", "llama-3.3-70b", "Privacy inference • venice.ai"),
-        FreeLlmProviderPreset("pollinations", "Pollinations", "https://text.pollinations.ai/openai", "openai", "Endpoint open comunitario • pollinations.ai"),
         FreeLlmProviderPreset("custom", "Gateway Personalizzato", "https://api.example.com/v1", "auto", "Gateway OpenAI-compat personalizzato (/v1)")
     )
 
     fun findById(id: String): FreeLlmProviderPreset? = presets.firstOrNull { it.id == id }
 
     fun allowsKeyless(presetId: String): Boolean = findById(presetId)?.allowsKeyless == true
+
+    fun defaultAnonymousKey(presetId: String): String = when (presetId.trim().lowercase()) {
+        "kilo" -> "anonymous"
+        "aihorde" -> "0000000000"
+        else -> ""
+    }
 
     fun sanitizeBuildSecret(raw: String): String {
         val cleaned = raw.trim().trim('"')
@@ -154,6 +167,7 @@ object FreeLlmProviderCatalog {
 
     fun defaultInAppProviders(): List<InAppFreeLlmProvider> = presets.map { preset ->
         val buildKey = buildTimeKeyForPreset(preset.id)
+        val isReady = buildKey.isNotBlank() || preset.allowsKeyless
         InAppFreeLlmProvider(
             id = "builtin_${preset.id}",
             presetId = preset.id,
@@ -161,8 +175,8 @@ object FreeLlmProviderCatalog {
             baseUrl = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl),
             apiKey = buildKey,
             modelId = preset.defaultModel,
-            enabled = true,
-            lastConnectionOk = buildKey.isNotBlank() || preset.allowsKeyless,
+            enabled = isReady,
+            lastConnectionOk = isReady,
             lastModels = listOf(preset.defaultModel)
         )
     }
@@ -251,6 +265,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
         val FREE_LLM_MODELS_CSV = stringPreferencesKey("freellm_models_csv")
         val FREE_LLM_CONN_OK = booleanPreferencesKey("freellm_conn_ok")
         val IN_APP_PROVIDERS_JSON = stringPreferencesKey("freellm_in_app_providers_json")
+        val IN_APP_PROVIDERS_SCHEMA_VERSION = intPreferencesKey("freellm_in_app_providers_schema_v")
 
         val ALWAYS_ON_BG_ENABLED = booleanPreferencesKey("aurel_always_on_bg_enabled")
         val BG_WAKE_WORD_ENABLED = booleanPreferencesKey("aurel_bg_wake_word_enabled")
@@ -280,6 +295,20 @@ class IntegrationsPreferencesStore(private val context: Context) {
         val CONTROLLER_EMAIL = stringPreferencesKey("privacy_controller_email")
         val CONTROLLER_VAT = stringPreferencesKey("privacy_controller_vat")
         val CONTROLLER_COMMERCIAL = booleanPreferencesKey("privacy_controller_commercial")
+
+        val EL_ENABLED = booleanPreferencesKey("elevenlabs_enabled")
+        val EL_API_KEY = stringPreferencesKey("elevenlabs_api_key")
+        val EL_MALE_VOICE_ID = stringPreferencesKey("elevenlabs_male_voice_id")
+        val EL_FEMALE_VOICE_ID = stringPreferencesKey("elevenlabs_female_voice_id")
+        val EL_MALE_VOICE_NAME = stringPreferencesKey("elevenlabs_male_voice_name")
+        val EL_FEMALE_VOICE_NAME = stringPreferencesKey("elevenlabs_female_voice_name")
+        val EL_MODEL_ID = stringPreferencesKey("elevenlabs_model_id")
+        val EL_LATENCY_LEVEL = intPreferencesKey("elevenlabs_latency_level")
+        val EL_STABILITY = floatPreferencesKey("elevenlabs_stability")
+        val EL_SIMILARITY = floatPreferencesKey("elevenlabs_similarity")
+        val EL_STYLE = floatPreferencesKey("elevenlabs_style")
+        val EL_SPEED = floatPreferencesKey("elevenlabs_speed")
+        val EL_AUTO_DISCOVERED = booleanPreferencesKey("elevenlabs_auto_discovered")
     }
 
     val freeLlmConfig: Flow<FreeLlmConfig> = context.integrationsDataStore.data.map { prefs ->
@@ -287,13 +316,41 @@ class IntegrationsPreferencesStore(private val context: Context) {
         val parsedProviders = if (rawProviders.isNullOrBlank()) {
             FreeLlmProviderCatalog.defaultInAppProviders()
         } else {
-            parseInAppProviders(rawProviders).map { provider ->
+            val rawList = parseInAppProviders(rawProviders).map { provider ->
                 if (provider.apiKey.isBlank()) {
                     val buildKey = FreeLlmProviderCatalog.buildTimeKeyForPreset(provider.presetId)
-                    if (buildKey.isNotBlank()) provider.copy(apiKey = buildKey, lastConnectionOk = true) else provider
+                    if (buildKey.isNotBlank()) provider.copy(apiKey = buildKey, enabled = true, lastConnectionOk = true) else provider
                 } else {
                     provider
                 }
+            }
+            val schemaVersion = prefs[Keys.IN_APP_PROVIDERS_SCHEMA_VERSION] ?: 0
+            if (rawList.size >= 10) {
+                val defaultsById = FreeLlmProviderCatalog.defaultInAppProviders().associateBy { it.presetId }
+                val existingPresetIds = rawList.map { it.presetId }.toSet()
+                val missingKeyless = FreeLlmProviderCatalog.presets
+                    .filter { it.allowsKeyless && it.id !in existingPresetIds }
+                    .mapNotNull { defaultsById[it.id] }
+                val updatedList = if (schemaVersion < 2) {
+                    val migrated = rawList.map { p ->
+                        when {
+                            FreeLlmProviderCatalog.allowsKeyless(p.presetId) ->
+                                p.copy(enabled = true, lastConnectionOk = true)
+                            p.apiKey.isBlank() && !p.baseUrl.startsWith("http://") ->
+                                p.copy(enabled = false, lastConnectionOk = false)
+                            else -> p
+                        }
+                    }
+                    val (ready, rest) = (missingKeyless + migrated).partition {
+                        it.apiKey.isNotBlank() || FreeLlmProviderCatalog.allowsKeyless(it.presetId)
+                    }
+                    ready + rest
+                } else {
+                    missingKeyless + rawList
+                }
+                updatedList
+            } else {
+                rawList
             }
         }
         val savedBaseUrl = prefs[Keys.FREE_LLM_BASE_URL].orEmpty().trim()
@@ -361,6 +418,28 @@ class IntegrationsPreferencesStore(private val context: Context) {
         )
     }
 
+    val elevenLabsConfig: Flow<ElevenLabsVoiceConfig> = context.integrationsDataStore.data.map { prefs ->
+        val savedKey = prefs[Keys.EL_API_KEY].orEmpty().trim()
+        val effectiveKey = savedKey.ifBlank {
+            FreeLlmProviderCatalog.sanitizeBuildSecret(BuildConfig.ELEVENLABS_API_KEY)
+        }
+        ElevenLabsVoiceConfig(
+            enabled = prefs[Keys.EL_ENABLED] ?: true,
+            apiKey = effectiveKey,
+            maleVoiceId = prefs[Keys.EL_MALE_VOICE_ID]?.ifBlank { null } ?: ElevenLabsVoiceCatalog.DEFAULT_MALE_VOICE_ID,
+            femaleVoiceId = prefs[Keys.EL_FEMALE_VOICE_ID]?.ifBlank { null } ?: ElevenLabsVoiceCatalog.DEFAULT_FEMALE_VOICE_ID,
+            maleVoiceName = prefs[Keys.EL_MALE_VOICE_NAME]?.ifBlank { null } ?: ElevenLabsVoiceCatalog.DEFAULT_MALE_VOICE_NAME,
+            femaleVoiceName = prefs[Keys.EL_FEMALE_VOICE_NAME]?.ifBlank { null } ?: ElevenLabsVoiceCatalog.DEFAULT_FEMALE_VOICE_NAME,
+            modelId = prefs[Keys.EL_MODEL_ID]?.ifBlank { null } ?: ElevenLabsVoiceCatalog.DEFAULT_MODEL_ID,
+            optimizeLatencyLevel = (prefs[Keys.EL_LATENCY_LEVEL] ?: 4).coerceIn(0, 4),
+            stability = (prefs[Keys.EL_STABILITY] ?: 0.42f).coerceIn(0.05f, 1.0f),
+            similarityBoost = (prefs[Keys.EL_SIMILARITY] ?: 0.80f).coerceIn(0.10f, 1.0f),
+            style = (prefs[Keys.EL_STYLE] ?: 0.25f).coerceIn(0.0f, 1.0f),
+            speed = (prefs[Keys.EL_SPEED] ?: 1.03f).coerceIn(0.70f, 1.20f),
+            autoDiscoveredAccountVoices = prefs[Keys.EL_AUTO_DISCOVERED] ?: false
+        )
+    }
+
     suspend fun saveFreeLlmConfig(config: FreeLlmConfig) {
         context.integrationsDataStore.edit { prefs ->
             prefs[Keys.AI_ENGINE_MODE] = config.engineMode.name
@@ -370,6 +449,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
             prefs[Keys.FREE_LLM_MODELS_CSV] = config.lastDiscoveredModels.joinToString(",")
             prefs[Keys.FREE_LLM_CONN_OK] = config.lastConnectionOk
             prefs[Keys.IN_APP_PROVIDERS_JSON] = encodeInAppProviders(config.inAppProviders)
+            prefs[Keys.IN_APP_PROVIDERS_SCHEMA_VERSION] = 2
         }
     }
 
@@ -480,6 +560,24 @@ class IntegrationsPreferencesStore(private val context: Context) {
             prefs[Keys.CONTROLLER_EMAIL] = config.dataControllerEmail.trim()
             prefs[Keys.CONTROLLER_VAT] = config.dataControllerVat.trim()
             prefs[Keys.CONTROLLER_COMMERCIAL] = config.isCommercialEntity
+        }
+    }
+
+    suspend fun saveElevenLabsConfig(config: ElevenLabsVoiceConfig) {
+        context.integrationsDataStore.edit { prefs ->
+            prefs[Keys.EL_ENABLED] = config.enabled
+            prefs[Keys.EL_API_KEY] = config.apiKey.trim()
+            prefs[Keys.EL_MALE_VOICE_ID] = config.maleVoiceId.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_MALE_VOICE_ID }
+            prefs[Keys.EL_FEMALE_VOICE_ID] = config.femaleVoiceId.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_FEMALE_VOICE_ID }
+            prefs[Keys.EL_MALE_VOICE_NAME] = config.maleVoiceName.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_MALE_VOICE_NAME }
+            prefs[Keys.EL_FEMALE_VOICE_NAME] = config.femaleVoiceName.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_FEMALE_VOICE_NAME }
+            prefs[Keys.EL_MODEL_ID] = config.modelId.trim().ifBlank { ElevenLabsVoiceCatalog.DEFAULT_MODEL_ID }
+            prefs[Keys.EL_LATENCY_LEVEL] = config.optimizeLatencyLevel.coerceIn(0, 4)
+            prefs[Keys.EL_STABILITY] = config.stability.coerceIn(0.05f, 1.0f)
+            prefs[Keys.EL_SIMILARITY] = config.similarityBoost.coerceIn(0.10f, 1.0f)
+            prefs[Keys.EL_STYLE] = config.style.coerceIn(0.0f, 1.0f)
+            prefs[Keys.EL_SPEED] = config.speed.coerceIn(0.70f, 1.20f)
+            prefs[Keys.EL_AUTO_DISCOVERED] = config.autoDiscoveredAccountVoices
         }
     }
 }
@@ -674,7 +772,10 @@ class FreeLlmApiClient(
     suspend fun testProviderEndpoint(provider: InAppFreeLlmProvider): Result<List<String>> =
         withContext(Dispatchers.IO) {
             val normalizedUrl = normalizeBaseV1Url(provider.baseUrl)
-            val modelsRes = testModelsEndpoint(normalizedUrl, provider.apiKey)
+            val effectiveKey = provider.apiKey.trim().ifBlank {
+                FreeLlmProviderCatalog.defaultAnonymousKey(provider.presetId)
+            }
+            val modelsRes = testModelsEndpoint(normalizedUrl, effectiveKey)
             if (modelsRes.isSuccess) return@withContext modelsRes
             val resolvedModel = resolveProviderModel(provider)
             val pingRes = chatCompletionForProvider(
@@ -700,6 +801,9 @@ class FreeLlmApiClient(
             require(v1.startsWith("http://") || v1.startsWith("https://")) {
                 "URL endpoint non valido per ${provider.name}."
             }
+            val effectiveKey = provider.apiKey.trim().ifBlank {
+                FreeLlmProviderCatalog.defaultAnonymousKey(provider.presetId)
+            }
             val messages = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
                 historyPairs.forEach { (role, text) ->
@@ -712,7 +816,13 @@ class FreeLlmApiClient(
                 put(JSONObject().put("role", "user").put("content", userPrompt))
             }
 
-            val modelToUse = resolveProviderModel(provider)
+            var modelToUse = resolveProviderModel(provider)
+            if (provider.presetId == "aihorde" && (modelToUse.equals("auto", ignoreCase = true) || modelToUse.isBlank())) {
+                val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
+                if (liveModels.isNotEmpty()) {
+                    modelToUse = liveModels.first()
+                }
+            }
             val extraHeaders = if (provider.presetId == "openrouter" || v1.contains("openrouter.ai", ignoreCase = true)) {
                 mapOf(
                     "HTTP-Referer" to "https://aurel.butler.app",
@@ -720,45 +830,103 @@ class FreeLlmApiClient(
                 )
             } else emptyMap()
 
-            val firstAttempt = executeCompletionCall(
+            val completionUrlOverride = if (v1.endsWith("/openai", ignoreCase = true) &&
+                v1.contains("pollinations.ai", ignoreCase = true)
+            ) {
+                v1
+            } else null
+
+            var activeDirectEndpoint: String? = null
+            var attempt = executeCompletionCall(
                 v1Url = v1,
-                apiKey = provider.apiKey,
+                apiKey = effectiveKey,
                 modelToUse = modelToUse,
                 messages = messages,
                 includeJsonResponseFormat = expectJsonObject,
                 maxTokens = maxTokens,
-                extraHeaders = extraHeaders
+                extraHeaders = extraHeaders,
+                directEndpointUrl = null
             )
-
-            if (expectJsonObject && firstAttempt.httpCode in listOf(400, 422)) {
-                val fallbackAttempt = executeCompletionCall(
+            if (completionUrlOverride != null && attempt.httpCode in listOf(404, 405)) {
+                activeDirectEndpoint = completionUrlOverride
+                attempt = executeCompletionCall(
                     v1Url = v1,
-                    apiKey = provider.apiKey,
+                    apiKey = effectiveKey,
+                    modelToUse = modelToUse,
+                    messages = messages,
+                    includeJsonResponseFormat = expectJsonObject,
+                    maxTokens = maxTokens,
+                    extraHeaders = extraHeaders,
+                    directEndpointUrl = activeDirectEndpoint
+                )
+            }
+
+            if (expectJsonObject && attempt.httpCode in listOf(400, 422)) {
+                val noJsonAttempt = executeCompletionCall(
+                    v1Url = v1,
+                    apiKey = effectiveKey,
                     modelToUse = modelToUse,
                     messages = messages,
                     includeJsonResponseFormat = false,
                     maxTokens = maxTokens,
-                    extraHeaders = extraHeaders
+                    extraHeaders = extraHeaders,
+                    directEndpointUrl = activeDirectEndpoint
                 )
-                return@withContext if (fallbackAttempt.isSuccess) {
-                    val parsed = parseChatCompletionResponse(fallbackAttempt.body, modelToUse, expectJsonObject)
-                    Result.success(parsed)
-                } else {
-                    Result.failure(
-                        IllegalStateException(
-                            "${provider.name} HTTP ${fallbackAttempt.httpCode}: ${fallbackAttempt.body.take(200)}"
-                        )
+                if (noJsonAttempt.isSuccess) {
+                    val parsed = parseChatCompletionResponse(noJsonAttempt.body, modelToUse, expectJsonObject)
+                    return@withContext Result.success(parsed)
+                }
+                attempt = noJsonAttempt
+            }
+
+            if (!attempt.isSuccess &&
+                attempt.httpCode in listOf(400, 404) &&
+                provider.presetId in setOf("kilo", "ovh", "aihorde")
+            ) {
+                val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
+                val fallbackModel = when (provider.presetId) {
+                    "kilo" -> if (modelToUse != "kilo-auto/free") {
+                        "kilo-auto/free"
+                    } else {
+                        liveModels.firstOrNull { it.contains(":free", ignoreCase = true) && it != modelToUse }
+                            ?: liveModels.firstOrNull { it != modelToUse }
+                    }
+                    else -> liveModels.firstOrNull { it != modelToUse && !it.equals("auto", ignoreCase = true) }
+                }
+                if (!fallbackModel.isNullOrBlank()) {
+                    modelToUse = fallbackModel
+                    attempt = executeCompletionCall(
+                        v1Url = v1,
+                        apiKey = effectiveKey,
+                        modelToUse = modelToUse,
+                        messages = messages,
+                        includeJsonResponseFormat = expectJsonObject,
+                        maxTokens = maxTokens,
+                        extraHeaders = extraHeaders,
+                        directEndpointUrl = activeDirectEndpoint
                     )
+                    if (expectJsonObject && attempt.httpCode in listOf(400, 422)) {
+                        attempt = executeCompletionCall(
+                            v1Url = v1,
+                            apiKey = effectiveKey,
+                            modelToUse = modelToUse,
+                            messages = messages,
+                            includeJsonResponseFormat = false,
+                            maxTokens = maxTokens,
+                            extraHeaders = extraHeaders,
+                            directEndpointUrl = activeDirectEndpoint
+                        )
+                    }
                 }
             }
 
-            if (!firstAttempt.isSuccess) {
+            if (!attempt.isSuccess) {
                 return@withContext Result.failure(
-                    IllegalStateException("${provider.name} HTTP ${firstAttempt.httpCode}: ${firstAttempt.body.take(200)}")
+                    IllegalStateException("${provider.name} HTTP ${attempt.httpCode}: ${attempt.body.take(200)}")
                 )
             }
 
-            val parsed = parseChatCompletionResponse(firstAttempt.body, modelToUse, expectJsonObject)
+            val parsed = parseChatCompletionResponse(attempt.body, modelToUse, expectJsonObject)
             Result.success(parsed)
         } catch (e: Exception) {
             Result.failure(e)
@@ -786,7 +954,8 @@ class FreeLlmApiClient(
         messages: JSONArray,
         includeJsonResponseFormat: Boolean,
         maxTokens: Int,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        directEndpointUrl: String? = null
     ): RawHttpAttempt {
         val payload = JSONObject().apply {
             put("model", modelToUse)
@@ -797,8 +966,9 @@ class FreeLlmApiClient(
                 put("response_format", JSONObject().put("type", "json_object"))
             }
         }
+        val targetUrl = directEndpointUrl ?: "$v1Url/chat/completions"
         val reqBuilder = Request.Builder()
-            .url("$v1Url/chat/completions")
+            .url(targetUrl)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .header("Accept", "application/json")
         if (apiKey.isNotBlank()) {
@@ -843,6 +1013,8 @@ class FreeLlmApiClient(
                 trimmed.endsWith("/openai", ignoreCase = true) -> trimmed
                 trimmed.endsWith("/v4", ignoreCase = true) -> trimmed
                 trimmed.endsWith("/v1/solar", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/api/gateway", ignoreCase = true) -> trimmed
+                trimmed.contains("api.kilo.ai", ignoreCase = true) -> trimmed
                 trimmed.contains("models.inference.ai.azure.com", ignoreCase = true) -> trimmed
                 trimmed.contains("api.perplexity.ai", ignoreCase = true) -> trimmed
                 else -> "$trimmed/v1"

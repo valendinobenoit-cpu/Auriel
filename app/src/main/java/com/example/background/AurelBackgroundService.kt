@@ -93,7 +93,7 @@ class AurelBackgroundService : Service() {
         markRepo = MarkCrmRepository(db)
         liveIntel = LiveIntelRepository()
         prefsStore = IntegrationsPreferencesStore(applicationContext)
-        unifiedAi = UnifiedAiEngine()
+        unifiedAi = UnifiedAiEngine(appContext = applicationContext)
         aiRepository = ButlerAiRepository(unifiedAi)
         voiceEngine = AurelVoiceEngine(applicationContext, isBackgroundEngine = true)
         ensureChannel()
@@ -105,6 +105,11 @@ class AurelBackgroundService : Service() {
         serviceScope.launch {
             prefsStore.freeLlmConfig.collect { cfg ->
                 unifiedAi.updateConfig(cfg)
+            }
+        }
+        serviceScope.launch {
+            prefsStore.elevenLabsConfig.collect { cfg ->
+                voiceEngine.setElevenLabsConfig(cfg)
             }
         }
         serviceScope.launch {

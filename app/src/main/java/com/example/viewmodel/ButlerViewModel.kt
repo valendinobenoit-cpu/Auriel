@@ -43,6 +43,8 @@ import com.example.model.WakeMode
 import com.example.model.WeatherSnapshot
 import com.example.network.LiveIntelRepository
 import com.example.voice.AurelVoiceEngine
+import com.example.voice.ElevenLabsTtsClient
+import com.example.voice.ElevenLabsVoiceConfig
 import android.location.Location
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
@@ -162,6 +164,18 @@ class ButlerViewModel(
     )
     val capabilities: StateFlow<DeviceCapabilitiesSnapshot> = _capabilities.asStateFlow()
 
+    val elevenLabsConfig: StateFlow<ElevenLabsVoiceConfig> = prefsStore.elevenLabsConfig.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = ElevenLabsVoiceConfig()
+    )
+
+    private val _elevenLabsStatus = MutableStateFlow<String?>(null)
+    val elevenLabsStatus: StateFlow<String?> = _elevenLabsStatus.asStateFlow()
+
+    private val _isTestingVoice = MutableStateFlow(false)
+    val isTestingVoice: StateFlow<Boolean> = _isTestingVoice.asStateFlow()
+
     var employeeContextSnapshot: EmployeeAiContextSnapshot = EmployeeAiContextSnapshot()
     var onStartAutonomousGoal: ((String) -> Unit)? = null
     var onProactiveCheckRequested: (() -> Unit)? = null
@@ -267,6 +281,87 @@ class ButlerViewModel(
                     }
                 }
             }
+        }
+        viewModelScope.launch {
+            prefsStore.elevenLabsConfig.collect { cfg ->
+                voiceEngine.setElevenLabsConfig(cfg)
+            }
+        }
+    }
+
+    fun saveAndDiscoverElevenLabsConfig(config: ElevenLabsVoiceConfig, autoDiscoverVoices: Boolean = true) {
+        viewModelScope.launch {
+            val trimmedKey = config.apiKey.trim()
+            var toSave = config.copy(apiKey = trimmedKey)
+            prefsStore.saveElevenLabsConfig(toSave)
+            voiceEngine.setElevenLabsConfig(toSave)
+
+            if (trimmedKey.isBlank()) {
+                _elevenLabsStatus.value =
+                    "Chiave ElevenLabs rimossa: attiva la Voce Neurale HD locale super-umana."
+                return@launch
+            }
+
+            if (!autoDiscoverVoices) {
+                _elevenLabsStatus.value =
+                    "Voci ElevenLabs salvate: Uomo (${toSave.maleVoiceName}) • Donna (${toSave.femaleVoiceName})."
+                return@launch
+            }
+
+            _isTestingVoice.value = true
+            _elevenLabsStatus.value = "Connessione a ElevenLabs e ricerca migliori voci italiane Uomo/Donna..."
+            val client = ElevenLabsTtsClient(appContext = appContext)
+            val discovered = client.discoverBestItalianPair(trimmedKey)
+            _isTestingVoice.value = false
+
+            discovered.onSuccess { pair ->
+                toSave = toSave.copy(
+                    maleVoiceId = pair.maleVoiceId,
+                    maleVoiceName = pair.maleVoiceName,
+                    femaleVoiceId = pair.femaleVoiceId,
+                    femaleVoiceName = pair.femaleVoiceName,
+                    autoDiscoveredAccountVoices = true
+                )
+                prefsStore.saveElevenLabsConfig(toSave)
+                voiceEngine.setElevenLabsConfig(toSave)
+                _elevenLabsStatus.value = if (pair.nativeItalianCount > 0) {
+                    "ElevenLabs attivo (~0,5s): rilevate ${pair.nativeItalianCount} voci IT native • Uomo: ${pair.maleVoiceName} • Donna: ${pair.femaleVoiceName}"
+                } else {
+                    "ElevenLabs attivo (~0,5s Flash v2.5 IT): Uomo: ${pair.maleVoiceName} • Donna: ${pair.femaleVoiceName}"
+                }
+            }.onFailure { err ->
+                _elevenLabsStatus.value =
+                    "Chiave salvata, ma verifica fallita (${err.localizedMessage ?: "controllare chiave/rete"}). Fallback vocale attivo."
+            }
+        }
+    }
+
+    fun testVoicePreview(gender: VoiceGender, overrideConfig: ElevenLabsVoiceConfig? = null) {
+        viewModelScope.launch {
+            _isTestingVoice.value = true
+            voiceEngine.setVoiceGender(gender)
+            val activeCfg = overrideConfig ?: elevenLabsConfig.value
+            val sample = if (gender == VoiceGender.MALE) {
+                "Buongiorno, signore. Sono Aurel. La mia voce maschile è calibrata per risponderle con naturalezza in mezzo secondo."
+            } else {
+                "Buongiorno, signore. Sono Aurel. La mia voce femminile è calibrata per risponderle con calore e rapidità."
+            }
+
+            if (activeCfg.isConfigured) {
+                _elevenLabsStatus.value = "Avvio test vocale ElevenLabs (${gender.labelIt})..."
+                val res = voiceEngine.testElevenLabsVoice(gender, sample, activeCfg)
+                res.onSuccess { msg ->
+                    _elevenLabsStatus.value = "Test completato: $msg"
+                }.onFailure { err ->
+                    _elevenLabsStatus.value =
+                        "ElevenLabs non disponibile (${err.localizedMessage ?: "errore"}); avvio Voce Neurale locale."
+                    voiceEngine.speak(sample)
+                }
+            } else {
+                _elevenLabsStatus.value = "Test Voce Neurale Locale (${gender.labelIt}) in corso..."
+                voiceEngine.speak(sample)
+            }
+            _isTestingVoice.value = false
         }
     }
 
