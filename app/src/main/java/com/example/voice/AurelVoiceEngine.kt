@@ -137,6 +137,7 @@ class AurelVoiceEngine(
     private var wakeWordText = "aurel"
     private var consecutiveWakeErrors = 0
     private var foregroundBusyRetries = 0
+    private var networkRetryCount = 0
     @Volatile
     private var isSelfRecognizerActive = false
     @Volatile
@@ -666,6 +667,7 @@ class AurelVoiceEngine(
         _voiceError.value = null
         interruptSpeech()
         foregroundBusyRetries = 0
+        networkRetryCount = 0
         wakeWordModeActive = false
         wakePausedByCoordinator = false
         _isWakeWordListening.value = false
@@ -1107,7 +1109,8 @@ class AurelVoiceEngine(
     private fun startRecognizerInternal(
         isWakeLoop: Boolean,
         forceFreshRecognizer: Boolean,
-        fastEndpoint: Boolean = lastListenFastEndpoint
+        fastEndpoint: Boolean = lastListenFastEndpoint,
+        preferOfflineFallback: Boolean = false
     ) {
         if (!hasRecordAudioPermission()) {
             _voiceError.value = "Permesso microfono necessario."
@@ -1123,7 +1126,12 @@ class AurelVoiceEngine(
             mainHandler.postDelayed({
                 if (micSessionGen != expectedGen) return@postDelayed
                 if (isWakeLoop && (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value)) return@postDelayed
-                startRecognizerInternal(isWakeLoop = isWakeLoop, forceFreshRecognizer = false, fastEndpoint = fastEndpoint)
+                startRecognizerInternal(
+                    isWakeLoop = isWakeLoop,
+                    forceFreshRecognizer = false,
+                    fastEndpoint = fastEndpoint,
+                    preferOfflineFallback = preferOfflineFallback
+                )
             }, 180L)
             return
         }
@@ -1132,8 +1140,8 @@ class AurelVoiceEngine(
             SpeechRecognizer.createSpeechRecognizer(appContext).also { created ->
                 attachListener(created, isWakeLoop)
             }
-        } catch (e: Exception) {
-            _voiceError.value = "Impossibile avviare il microfono: ${e.localizedMessage}"
+        } catch (_: Exception) {
+            _voiceError.value = "Microfono momentaneamente occupato, riprovi tra un attimo."
             if (isWakeLoop && wakeWordModeActive) {
                 consecutiveWakeErrors++
                 startSilentVadMonitor(initialDelayMs = 3500L)
@@ -1152,8 +1160,10 @@ class AurelVoiceEngine(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "it-IT")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !isWakeLoop)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (isWakeLoop) 5 else 1)
-            if (isWakeLoop) {
+            if (isWakeLoop || preferOfflineFallback) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
+            if (isWakeLoop) {
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
             } else if (fastEndpoint) {
@@ -1278,6 +1288,25 @@ class AurelVoiceEngine(
                         }, 380L)
                         return
                     }
+                    val isSpeechNetworkError = error == SpeechRecognizer.ERROR_NETWORK ||
+                        error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                        error == 12 ||
+                        error == 13
+                    if (isSpeechNetworkError && networkRetryCount < 1) {
+                        networkRetryCount++
+                        val retryGen = micSessionGen
+                        mainHandler.postDelayed({
+                            if (micSessionGen == retryGen && !wakeWordModeActive && !_isSpeaking.value) {
+                                startRecognizerInternal(
+                                    isWakeLoop = false,
+                                    forceFreshRecognizer = true,
+                                    fastEndpoint = lastListenFastEndpoint,
+                                    preferOfflineFallback = true
+                                )
+                            }
+                        }, 180L)
+                        return
+                    }
                     if (!isBackgroundEngine && !_isSpeaking.value) {
                         AurelMicCoordinator.onForegroundMicReleased()
                     }
@@ -1291,20 +1320,18 @@ class AurelVoiceEngine(
                         return
                     }
                     val msg = when (error) {
-                        SpeechRecognizer.ERROR_AUDIO -> "Errore acquisizione audio microfono."
-                        SpeechRecognizer.ERROR_NO_MATCH -> "Non ho compreso chiaramente. Riprova, signore."
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Nessun comando vocale rilevato."
+                        SpeechRecognizer.ERROR_AUDIO -> "Microfono momentaneamente occupato, riprovi tra un attimo."
+                        SpeechRecognizer.ERROR_NO_MATCH -> "Non ho sentito chiaramente. Può ripetere o scrivere il comando?"
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Permesso microfono necessario."
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Microfono momentaneamente occupato, riprovi tra un secondo."
-                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                            "Connessione assente per il riconoscimento vocale."
                         else -> null
                     }
                     if (msg != null) _voiceError.value = msg
                     val noSpeechCb = onListeningNoSpeech
                     onListeningNoSpeech = null
                     suppressSilenceErrors = false
-                    if (isSilenceOrNoMatch) {
+                    if (isSilenceOrNoMatch || isSpeechNetworkError) {
                         noSpeechCb?.invoke()
                     }
                 }
@@ -1316,6 +1343,7 @@ class AurelVoiceEngine(
                 _audioLevel.value = 0f
                 consecutiveWakeErrors = 0
                 foregroundBusyRetries = 0
+                networkRetryCount = 0
 
                 val matches = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)

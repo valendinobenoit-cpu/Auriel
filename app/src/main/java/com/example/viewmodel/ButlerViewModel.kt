@@ -649,13 +649,35 @@ class ButlerViewModel(
 
         viewModelScope.launch {
             _isAlarmActive.value = false
-            _isThinking.value = true
-            repository.appendConversationMessage(currentUserId, "USER", clean)
-
             val prof = (profileState.value as? StreamState.Success)?.data
             val mems = (memoriesState.value as? StreamState.Success)?.data.orEmpty()
             val agenda = (agendaState.value as? StreamState.Success)?.data.orEmpty()
             val history = (conversationsState.value as? StreamState.Success)?.data.orEmpty()
+
+            repository.appendConversationMessage(currentUserId, "USER", clean)
+
+            val instantReply = aiRepository.tryResolveInstantLocalCommand(clean, prof)
+            if (instantReply != null) {
+                repository.appendConversationMessage(
+                    userId = currentUserId,
+                    role = "AUREL",
+                    text = instantReply.spokenReply
+                )
+                executeButlerAction(instantReply, prof)
+                if (speakReply) {
+                    voiceEngine.speak(instantReply.spokenReply, instantReply.voiceToneStyle) {
+                        val currentProf = (profileState.value as? StreamState.Success)?.data
+                        if (currentProf?.continuousListening != false) {
+                            startFollowUpVoiceCapture()
+                        } else if (currentProf.wakeWordEnabled) {
+                            armWakeWordIfEnabled(currentProf.wakeWord)
+                        }
+                    }
+                }
+                return@launch
+            }
+
+            _isThinking.value = true
 
             val aiResult = aiRepository.askAurel(
                 userMessage = clean,
@@ -721,6 +743,7 @@ class ButlerViewModel(
                     role = "AUREL",
                     text = localFallback.spokenReply
                 )
+                executeButlerAction(localFallback, prof)
                 if (speakReply) {
                     voiceEngine.speak(localFallback.spokenReply, localFallback.voiceToneStyle) {
                         val currentProf = (profileState.value as? StreamState.Success)?.data

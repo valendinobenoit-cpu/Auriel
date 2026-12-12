@@ -907,6 +907,11 @@ private fun MainButlerShell(
                                     requestedMarkSection = com.example.ui.screens.MarkSection.CONNECTORS
                                     selectedTab = AurelTab.MARK
                                 },
+                                mistralProvider = freeLlmConfig.inAppProviders.firstOrNull { it.presetId == "mistral" },
+                                aiRouterStatus = freeLlmTestStatus,
+                                onSaveMistralProvider = { presetId, name, url, key, model ->
+                                    markViewModel.addAndTestInAppProvider(presetId, name, url, key, model)
+                                },
                                 onUpdateProfile = { hon, vg, cont, wwEn, ww, city, ints, prov, num, consent ->
                                     viewModel.updateProfileSettings(
                                         hon, vg, cont, wwEn, ww, city, ints, prov, num, consent

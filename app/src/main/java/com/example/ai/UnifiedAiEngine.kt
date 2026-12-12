@@ -240,26 +240,12 @@ class UnifiedAiEngine(
             Log.w(TAG, "External FreeLLMAPI gateway failed (${resolved.errorReason})")
         }
 
-        // 2. Try keyed or local-network in-app FreeLLMAPI providers first with fast staggered hedging.
+        // 2. Try keyed/local providers (e.g. Mistral AI) at t=0 with fast concurrent hedging to anonymous FreeLLMAPI.
         val now = System.currentTimeMillis()
         val keyedOrLocalProviders = sortProvidersForSpeed(
             currentCfg.activeInAppProviders.filter { p -> p.apiKey.isNotBlank() || p.baseUrl.startsWith("http://") },
             now = now
         )
-
-        val (keyedResult, keyedFailure) = tryInAppProviders(
-            providers = keyedOrLocalProviders,
-            enrichedSystem = enrichedSystem,
-            userPrompt = userPrompt,
-            historyPairs = historyPairs,
-            maxOutputTokens = maxOutputTokens,
-            jsonExampleHint = jsonExampleHint,
-            staggerDelayMs = keyedStaggerMs,
-            attemptTimeoutMs = attemptTimeoutMs
-        )
-        if (keyedResult != null) return Result.success(keyedResult)
-        lastFreeLlmFailure = keyedFailure ?: lastFreeLlmFailure
-
         // Official FreeLLMAPI "Piano Gratuito Anonimo" (no-key) providers: Kilo, Pollinations, OVHcloud AI, AI Horde.
         val anonymousProviders = sortProvidersForSpeed(
             currentCfg.activeInAppProviders.filter { p ->
@@ -270,24 +256,132 @@ class UnifiedAiEngine(
             now = now
         )
 
+        if (keyedOrLocalProviders.isNotEmpty()) {
+            val keyedHedgeToAnonMs = if (fastLane) 950L else 1_250L
+            val raceRes = withContext(Dispatchers.IO) {
+                val raceWinClaimed = CompletableDeferred<Unit>()
+                val keyedDone = CompletableDeferred<Unit>()
+                val keyedWinner = CompletableDeferred<String>()
+                val keyedErrRef = AtomicReference<String?>(null)
+
+                val keyedJob = launch {
+                    val (resTxt, failReason) = tryInAppProviders(
+                        providers = keyedOrLocalProviders,
+                        enrichedSystem = enrichedSystem,
+                        userPrompt = userPrompt,
+                        historyPairs = historyPairs,
+                        maxOutputTokens = maxOutputTokens,
+                        jsonExampleHint = jsonExampleHint,
+                        staggerDelayMs = keyedStaggerMs,
+                        attemptTimeoutMs = attemptTimeoutMs,
+                        claimWin = { !raceWinClaimed.isCompleted && raceWinClaimed.complete(Unit) }
+                    )
+                    if (resTxt != null) {
+                        keyedWinner.complete(resTxt)
+                    } else {
+                        keyedErrRef.set(failReason)
+                    }
+                    keyedDone.complete(Unit)
+                }
+
+                if (anonymousProviders.isNotEmpty()) {
+                    withTimeoutOrNull(keyedHedgeToAnonMs) { keyedDone.await() }
+                } else {
+                    keyedDone.await()
+                }
+
+                if (keyedWinner.isCompleted) {
+                    return@withContext Result.success(keyedWinner.await())
+                }
+
+                keyedErrRef.get()?.let { lastFreeLlmFailure = it }
+
+                if (anonymousProviders.isNotEmpty()) {
+                    val anonWinner = CompletableDeferred<String>()
+                    val anonFailedDone = CompletableDeferred<Unit>()
+                    val anonErrRef = AtomicReference<String?>(null)
+                    val anonFallbackNotice = if (keyedErrRef.get() != null) {
+                        "Switch automatico su FreeLLMAPI"
+                    } else {
+                        "Switch rapido Mistral ↔ FreeLLMAPI"
+                    }
+
+                    val anonJob = launch {
+                        try {
+                            val (anonTxt, anonFail) = tryInAppProviders(
+                                providers = anonymousProviders,
+                                enrichedSystem = enrichedSystem,
+                                userPrompt = userPrompt,
+                                historyPairs = historyPairs,
+                                maxOutputTokens = maxOutputTokens,
+                                jsonExampleHint = jsonExampleHint,
+                                fallbackNotice = anonFallbackNotice,
+                                staggerDelayMs = anonStaggerMs,
+                                attemptTimeoutMs = attemptTimeoutMs,
+                                claimWin = { !raceWinClaimed.isCompleted && raceWinClaimed.complete(Unit) }
+                            )
+                            if (anonTxt != null) {
+                                anonWinner.complete(anonTxt)
+                            } else {
+                                anonErrRef.set(anonFail)
+                                anonFailedDone.complete(Unit)
+                            }
+                        } finally {
+                            if (!anonWinner.isCompleted) {
+                                anonFailedDone.complete(Unit)
+                            }
+                        }
+                    }
+
+                    val winnerJson = select<String?> {
+                        keyedWinner.onAwait { txt ->
+                            anonJob.cancel()
+                            txt
+                        }
+                        anonWinner.onAwait { txt ->
+                            keyedJob.cancel()
+                            txt
+                        }
+                        anonFailedDone.onAwait {
+                            null
+                        }
+                    }
+                    if (winnerJson != null) {
+                        return@withContext Result.success(winnerJson)
+                    }
+                    if (!keyedDone.isCompleted) {
+                        keyedDone.await()
+                        if (keyedWinner.isCompleted) {
+                            return@withContext Result.success(keyedWinner.await())
+                        }
+                    }
+                    lastFreeLlmFailure = anonErrRef.get() ?: keyedErrRef.get() ?: lastFreeLlmFailure
+                }
+                null
+            }
+            if (raceRes != null) return raceRes
+        }
+
         if (currentCfg.engineMode == AiEngineMode.FREELMMAPI_ONLY) {
-            val (anonResult, anonFailure) = tryInAppProviders(
-                providers = anonymousProviders,
-                enrichedSystem = enrichedSystem,
-                userPrompt = userPrompt,
-                historyPairs = historyPairs,
-                maxOutputTokens = maxOutputTokens,
-                jsonExampleHint = jsonExampleHint,
-                staggerDelayMs = anonStaggerMs,
-                attemptTimeoutMs = attemptTimeoutMs
-            )
-            if (anonResult != null) return Result.success(anonResult)
-            lastFreeLlmFailure = anonFailure ?: lastFreeLlmFailure
+            if (keyedOrLocalProviders.isEmpty()) {
+                val (anonResult, anonFailure) = tryInAppProviders(
+                    providers = anonymousProviders,
+                    enrichedSystem = enrichedSystem,
+                    userPrompt = userPrompt,
+                    historyPairs = historyPairs,
+                    maxOutputTokens = maxOutputTokens,
+                    jsonExampleHint = jsonExampleHint,
+                    staggerDelayMs = anonStaggerMs,
+                    attemptTimeoutMs = attemptTimeoutMs
+                )
+                if (anonResult != null) return Result.success(anonResult)
+                lastFreeLlmFailure = anonFailure ?: lastFreeLlmFailure
+            }
 
             val detail = if (lastFreeLlmFailure != null) {
-                "FreeLLMAPI non ha completato la richiesta ($lastFreeLlmFailure). Verifica la connessione o aggiungi una chiave API gratuita nei provider."
+                "Provider AI temporaneamente occupati ($lastFreeLlmFailure)."
             } else {
-                "Nessun provider FreeLLMAPI dispone di una chiave API o di un piano anonimo attivo. Attiva i provider anonimi (Kilo, Pollinations, OVH, AI Horde) o aggiungi una chiave nei Secrets."
+                "Nessun provider FreeLLMAPI dispone di una chiave API o di un piano anonimo attivo. Attiva i provider anonimi (Kilo, Pollinations, OVH, AI Horde) o aggiungi una chiave Mistral."
             }
             return Result.failure(IllegalStateException(detail))
         }

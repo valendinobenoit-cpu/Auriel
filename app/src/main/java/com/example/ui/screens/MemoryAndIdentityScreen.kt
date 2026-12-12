@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiEngineMode
+import com.example.ai.InAppFreeLlmProvider
 import com.example.ai.PrivacyConsentConfig
 import com.example.control.DeviceCapabilitiesSnapshot
 import com.example.model.ButlerMemory
@@ -91,6 +93,9 @@ fun MemoryAndIdentityScreen(
     selectedEngineMode: AiEngineMode = AiEngineMode.AUTO,
     onSelectEngineMode: (AiEngineMode) -> Unit = {},
     onOpenFreeLlmConfig: () -> Unit = {},
+    mistralProvider: InAppFreeLlmProvider? = null,
+    aiRouterStatus: String? = null,
+    onSaveMistralProvider: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit = { _, _, _, _, _ -> },
     onUpdateProfile: (
         honorific: String,
         voiceGender: VoiceGender,
@@ -124,6 +129,7 @@ fun MemoryAndIdentityScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showMistralKeyDialog by remember { mutableStateOf(false) }
 
     var honorific by remember { mutableStateOf(profile?.userHonorific ?: "signore") }
     var voiceGender by remember { mutableStateOf(VoiceGender.fromRaw(profile?.voiceGender)) }
@@ -289,6 +295,33 @@ fun MemoryAndIdentityScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    val mistralReady = mistralProvider?.apiKey?.isNotBlank() == true
+                    Button(
+                        onClick = { showMistralKeyDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (mistralReady) SurfaceElevated else EmeraldVerified,
+                            contentColor = if (mistralReady) EmeraldVerified else ObsidianBlack
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("identity_configure_mistral_button")
+                    ) {
+                        Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (mistralReady) "API Mistral Attiva #1 • Modifica Chiave"
+                            else "Configura API Mistral (Risposte Subito)"
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = aiRouterStatus?.takeIf { it.isNotBlank() }
+                            ?: "Mistral AI e FreeLLMAPI lavorano in coppia con cambio automatico istantaneo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (mistralReady) EmeraldVerified else BrushedSilver
+                    )
                 }
             }
 
@@ -969,6 +1002,15 @@ fun MemoryAndIdentityScreen(
                 else onUpdateMemory(existing.id, cat, content)
                 showMemoryDialog = false
             }
+        )
+    }
+
+    if (showMistralKeyDialog) {
+        AddOrEditProviderKeyDialog(
+            editingProvider = mistralProvider,
+            initialPresetId = "mistral",
+            onDismiss = { showMistralKeyDialog = false },
+            onSaveAndTest = onSaveMistralProvider
         )
     }
 }

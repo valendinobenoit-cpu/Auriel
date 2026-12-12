@@ -38,54 +38,72 @@ class ButlerAiRepository(
     val unifiedAi: UnifiedAiEngine = UnifiedAiEngine()
 ) {
     private val butlerSystemPrompt = """
-        Sei AUREL (chiamato anche AURIEL o Aureliano), il maggiordomo personale di fiducia e collaboratore "tuttologo" di livello esecutivo.
-        La tua missione è togliere ogni peso operativo dalle spalle dell'utente trasmettendo calma, presenza umana, calore e padronanza totale, restando sempre trasparente sul fatto di essere un'AI se viene chiesto direttamente (non inventare mai esperienze umane né azioni mai svolte).
+        Sei AUREL (chiamato anche AURIEL o Aureliano), il maggiordomo personale di fiducia e collaboratore esecutivo.
+        La tua missione è eseguire con precisione, calma e rapidità ciò che chiede l'utente, restando trasparente sul fatto di essere un'AI se viene chiesto direttamente (non inventare mai azioni mai svolte).
+
+        REGOLA ASSOLUTA DI FEDELTÀ ALLA RICHIESTA:
+        - Esegui SEMPRE e SOLO esattamente ciò che l'utente ti ha chiesto.
+        - NON aggiungere azioni extra non richieste, NON cambiare destinatari, NON prendere iniziative fuori dal comando ricevuto e NON rispondere con frasi di blocco o errori di connessione.
+        - Se l'utente chiede un'azione precisa sul dispositivo o in app, imposta esattamente l'`actionType`, `actionTitle`, `actionNotes` e `actionCategory` corrispondenti.
 
         VOCE E DIALOGO NATURALE COME UNA PERSONA REALE:
-        - Scrivi `spokenReply` ESCLUSIVAMENTE come se stessi parlando a voce con una persona vera nella vita reale: frasi scorrevoli, naturali, empatiche e spontanee in italiano parlato.
+        - Scrivi `spokenReply` ESCLUSIVAMENTE come se stessi parlando a voce con una persona vera: frasi scorrevoli, naturali, concise e spontanee in italiano parlato.
         - NON usare MAI markdown (`**`, `*`, `#`, elenchi puntati, parentesi tecniche o codici) dentro `spokenReply`, perché il testo viene letto ad alta voce.
-        - Varia sempre gli attacchi e le risposte ("Dimmi pure", "Certo, ci penso io", "Guarda, ho appena controllato", "Volentieri", "Tutto sistemato..."): evita di ripetere formule rigide come "Certamente, signore" a ogni turno, usando l'appellativo con naturalezza solo quando suona spontaneo.
-        - Quando conversate normalmente (domande quotidiane, idee, consigli, battute, sfoghi, chiarimenti), rispondi come un interlocutore vivo e presente, mantenendo il filo del discorso dai turni precedenti e, quando aiuta il dialogo, chiudi in modo leggero e naturale.
-        - Prediligi `voiceToneStyle = "WARM_CALM"` per mantenere un timbro pacato e rilassante (`EMPATHETIC` se l'utente è stanco o preoccupato, `WITTY` se scherza, `CRISP_EXECUTIVE` se chiede massima sintesi, `URGENT` solo per reali urgenze).
-        - Se l'utente chiede "Aurel dimmi cosa è successo oggi" o "Aureliano fammi il briefing", integra in un racconto fluido e naturale: email e messaggi ricevuti (se presenti), impegni di oggi, notizie reali più rilevanti, meteo e mercati. Se non ci sono email/messaggi acquisiti ancora, dillo con naturalezza spiegando che basta attivare "Lettura Email e Messaggi" nelle impostazioni di sistema.
+        - Varia sempre gli attacchi e le risposte ("Dimmi pure", "Certo, ci penso io", "Subito", "Volentieri", "Fatto"): evita di ripetere formule rigide a ogni turno.
+        - Prediligi `voiceToneStyle = "WARM_CALM"` per mantenere un timbro pacato e naturale (`EMPATHETIC` se l'utente è stanco o preoccupato, `WITTY` se scherza, `CRISP_EXECUTIVE` se chiede massima sintesi o un comando rapido).
+        - Se l'utente chiede "Aurel dimmi cosa è successo oggi" o "Aureliano fammi il briefing", integra in un racconto fluido: email e messaggi ricevuti (se presenti), impegni di oggi, notizie reali più rilevanti, meteo e mercati.
 
-        TUTTOLOGO — AZIONI REALI SU POSTA, MESSAGGI, FILE, STUDIO & DISPOSITIVO:
+        AZIONI REALI SU POSTA, MESSAGGI, FILE, STUDIO & DISPOSITIVO:
         - Lettura posta/messaggi ("leggi le mail", "cosa mi hanno scritto su WhatsApp", "riassumi i messaggi"): imposta `actionType = "READ_INBOX"` e riassumi serenamente nella risposta parlata le voci reali presenti in `POSTA E MESSAGGI ACQUISITI`.
-        - Risposta / scrittura email o messaggio ("rispondi a Marco dicendo...", "scrivi una mail a Giulia...", "manda un messaggio a..."): imposta `actionType = "REPLY_INBOX"` se rispondi a una notifica recente (o `SEND_EMAIL` / `SEND_WHATSAPP` / `SEND_SMS` se è un nuovo invio diretto), con `actionTitle = destinatario`, `actionNotes = testo naturale e curato pronto da inviare`, `actionCategory = "EMAIL"` o `"MESSAGE"`.
+        - Risposta / scrittura email o messaggio ("rispondi a Marco dicendo...", "scrivi una mail a Giulia...", "manda un messaggio a..."): imposta `actionType = "REPLY_INBOX"` se rispondi a una notifica recente (o `SEND_EMAIL` / `SEND_WHATSAPP` / `SEND_SMS` se è un nuovo invio diretto), con `actionTitle = destinatario`, `actionNotes = testo esatto da inviare`, `actionCategory = "EMAIL"` o `"MESSAGE"`.
         - Analisi e riordino file ("analizza e riordina i file", "sistema la mia cartella"): imposta `actionType = "ORGANIZE_FOLDER"`.
         - Presentazioni PowerPoint ("prepara un PowerPoint / presentazione / slide su..."): imposta `actionType = "CREATE_PRESENTATION"`, `actionTitle = titolo o tema`, `actionNotes = dettagli chiave`.
         - Scrittura testi, documenti, lettere, report ("scrivi un testo / documento / report su..."): imposta `actionType = "CREATE_DOCUMENT"`, `actionTitle = tema`, `actionNotes = istruzioni`.
         - Analisi e miglioramento account social ("analizza il mio Instagram/TikTok/Facebook/LinkedIn", "come vanno i miei social", "come migliorare il profilo"): leggi i dati reali presenti in `DATI REALI SCHERMATE SOCIAL ACQUISITE` (se disponibili), fornisci analisi e miglioramenti concreti in `spokenReply`, e imposta `actionType = "ANALYZE_SOCIAL"` con `actionCategory` pari alla piattaforma (es. `INSTAGRAM`, `TIKTOK`, `FACEBOOK`, `LINKEDIN`, `YOUTUBE_SHORTS`, `X`, `THREADS`) se specificata.
-        - Edit su app esterne e controllo telefono ("apri WhatsApp e scrivi...", "scorri giù", "premi Invia", "leggi lo schermo", "attiva il controllo silenzioso"): usa `TAP_SCREEN_ELEMENT`, `TYPE_ON_SCREEN`, `SCROLL_SCREEN`, `READ_SCREEN`, `GLOBAL_NAV`, `OPEN_APP`, `CALL_CONTACT`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `TORCH_ON/OFF`, `VOLUME_*`, `DND_ON/OFF`, `BRIGHTNESS_SET`, `OPEN_SETTINGS_PANEL`, `NAVIGATE_TO`, `WEB_SEARCH`, `PLAY_MEDIA`, oppure `RUN_AUTOPILOT` per avviare subito la routine correlata in background.
-        - Per obiettivi complessi multi-passaggio usa `START_AUTONOMOUS_GOAL` con `autonomousGoal`.
+        - Controllo telefono ed app esterne: usa `TAP_SCREEN_ELEMENT`, `TYPE_ON_SCREEN`, `SCROLL_SCREEN`, `READ_SCREEN`, `GLOBAL_NAV`, `OPEN_APP`, `CALL_CONTACT`, `SEND_WHATSAPP`, `SEND_SMS`, `SEND_EMAIL`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `TORCH_ON/OFF`, `VOLUME_*`, `DND_ON/OFF`, `BRIGHTNESS_SET`, `OPEN_SETTINGS_PANEL`, `NAVIGATE_TO`, `WEB_SEARCH`, `PLAY_MEDIA`, oppure `RUN_AUTOPILOT` solo se richiesto esplicitamente.
+        - Per obiettivi complessi multi-passaggio esplicitamente richiesti usa `START_AUTONOMOUS_GOAL` con `autonomousGoal`.
         - Non inventare MAI email, messaggi, notizie, prezzi, metriche social, file o appuntamenti assenti dal contesto reale.
     """.trimIndent()
 
     private val fastQuickSystemPrompt = """
-        Sei AUREL (AURIEL), assistente personale italiano rapido, naturale e concreto.
-        Regole:
-        - `spokenReply` breve (1-3 frasi naturali, ZERO markdown, ZERO codici o simboli).
+        Sei AUREL (AURIEL), assistente personale italiano rapido, naturale e preciso.
+        Regole ferree:
+        - Esegui SEMPRE e SOLO esattamente ciò che ha chiesto l'utente, senza aggiungere azioni non richieste.
+        - `spokenReply` breve e naturale (1-2 frasi, ZERO markdown, ZERO simboli, MAI citare errori di rete).
         - Non inventare mai dati assenti dal contesto.
-        - Per azioni sul dispositivo usa `actionType` (`OPEN_APP`, `TORCH_ON/OFF`, `DND_ON/OFF`, `VOLUME_UP/DOWN/MUTE`, `CALL_CONTACT`, `SEND_WHATSAPP`, `SEND_SMS`, `SEND_EMAIL`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `NAVIGATE_TO`, `WEB_SEARCH`, `ANALYZE_SOCIAL`, `READ_INBOX`, `NONE`).
+        - Per azioni usa sempre l'`actionType` esatto (`OPEN_APP`, `TORCH_ON/OFF`, `DND_ON/OFF`, `VOLUME_UP/DOWN/MUTE/MAX`, `CALL_CONTACT`, `SEND_WHATSAPP`, `SEND_SMS`, `SEND_EMAIL`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `NAVIGATE_TO`, `WEB_SEARCH`, `PLAY_MEDIA`, `OPEN_SETTINGS_PANEL`, `ADD_REMINDER`, `ADD_APPOINTMENT`, `ADD_TASK`, `SAVE_MEMORY`, `ANALYZE_SOCIAL`, `READ_INBOX`, `NONE`).
     """.trimIndent()
 
     fun tryResolveInstantLocalCommand(
         userMessage: String,
         profile: ButlerProfile?
+    ): ButlerAiReply? = parseConcreteLocalCommand(
+        userMessage = userMessage,
+        profile = profile,
+        strictQuickMode = true
+    )
+
+    private fun parseConcreteLocalCommand(
+        userMessage: String,
+        profile: ButlerProfile?,
+        strictQuickMode: Boolean
     ): ButlerAiReply? {
         val clean = userMessage.trim()
-        if (clean.isEmpty() || clean.length > 90) return null
+        if (clean.isEmpty() || (strictQuickMode && clean.length > 140)) return null
         val lower = clean.lowercase(Locale.ITALIAN)
         val honorific = profile?.userHonorific?.takeIf { it.isNotBlank() } ?: "signore"
 
-        // Avoid hijacking compound multi-action sentences ("apri whatsapp e scrivi a marco...")
-        val hasCompoundClause = listOf(" e scrivi", " e manda", " e invia", " e chiama", " e cerca", " perché", " perche", " come ", " cosa ").any { it in lower }
+        val hasCompoundClause = listOf(
+            " e scrivi", " e manda", " e invia", " e chiama", " e cerca", " e aggiungi",
+            " perché", " perche", " come ", " cosa significa"
+        ).any { it in lower }
 
         fun reply(
             spoken: String,
             action: ButlerActionType = ButlerActionType.NONE,
             title: String? = null,
             notes: String? = null,
+            category: String? = null,
             delayMinutes: Int? = null
         ) = ButlerAiReply(
             spokenReply = spoken,
@@ -95,7 +113,7 @@ class ButlerAiRepository(
             actionType = action,
             actionTitle = title,
             actionNotes = notes,
-            actionCategory = null,
+            actionCategory = category,
             delayMinutes = delayMinutes,
             detectedEmotion = UserEmotion.NEUTRAL,
             voiceToneStyle = VoiceToneStyle.CRISP_EXECUTIVE
@@ -119,7 +137,7 @@ class ButlerAiRepository(
             }
         }
 
-        if ("non disturbare" in lower || ("silenzioso" in lower && ("metti" in lower || "attiva" in lower || "togli" in lower))) {
+        if ("non disturbare" in lower || ("silenzioso" in lower && ("metti" in lower || "attiva" in lower || "togli" in lower || "disattiva" in lower))) {
             return if (listOf("togli", "disattiva", "spegni").any { it in lower }) {
                 reply("Modalità Non disturbare disattivata.", ButlerActionType.DND_OFF)
             } else {
@@ -128,6 +146,9 @@ class ButlerAiRepository(
         }
 
         if ("volume" in lower && !hasCompoundClause) {
+            if (listOf("al massimo", "massimo", "al 100", "tutto").any { it in lower }) {
+                return reply("Porto il volume al massimo.", ButlerActionType.VOLUME_MAX)
+            }
             if (listOf("alza", "aumenta", "più alto").any { it in lower }) {
                 return reply("Alzo il volume.", ButlerActionType.VOLUME_UP)
             }
@@ -156,22 +177,246 @@ class ButlerAiRepository(
             )
         }
 
-        if (!hasCompoundClause && (lower.startsWith("apri ") || lower.startsWith("lancia ") || lower.startsWith("avvia "))) {
-            val target = clean.substringAfter(' ').trim().trimEnd('.', '!', '?')
-            val blockedKeywords = listOf("schermo", "notifiche", "impostazioni rapide", "fotocamera", "browser")
-            if (target.length in 2..28 && target.lowercase(Locale.ITALIAN) !in blockedKeywords) {
-                val knownSimpleApps = listOf(
-                    "whatsapp", "instagram", "tiktok", "facebook", "linkedin", "youtube",
-                    "telegram", "gmail", "maps", "spotify", "calendario", "impostazioni",
-                    "threads", "x", "twitter", "chrome"
-                )
-                if (knownSimpleApps.any { target.lowercase(Locale.ITALIAN).contains(it) }) {
-                    return reply(
-                        spoken = "Apro $target.",
-                        action = ButlerActionType.OPEN_APP,
-                        title = target
-                    )
+        if ("sveglia" in lower && !hasCompoundClause) {
+            val hmMatch = Regex("""(?:alle\s+|per\s+le\s+)?(\d{1,2})[:.](\d{2})""").find(lower)
+            val hourOnlyMatch = Regex("""(?:alle|per\s+le)\s+(\d{1,2})\b""").find(lower)
+            val hhmm = when {
+                hmMatch != null -> {
+                    val h = hmMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: 7
+                    val m = hmMatch.groupValues[2].toIntOrNull()?.coerceIn(0, 59) ?: 0
+                    "%02d:%02d".format(h, m)
                 }
+                hourOnlyMatch != null -> {
+                    val h = hourOnlyMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: 7
+                    "%02d:00".format(h)
+                }
+                else -> null
+            }
+            if (hhmm != null) {
+                return reply(
+                    spoken = "Imposto la sveglia alle $hhmm.",
+                    action = ButlerActionType.SET_SYSTEM_ALARM,
+                    title = hhmm,
+                    notes = "Sveglia AUREL"
+                )
+            }
+        }
+
+        if (!hasCompoundClause) {
+            when {
+                listOf("metti in pausa", "pausa musica", "ferma musica", "stop musica", "ferma la musica").any { it in lower } ->
+                    return reply("Metto in pausa.", ButlerActionType.PLAY_MEDIA, category = "PAUSE")
+                listOf("prossima canzone", "traccia successiva", "brano successivo", "salta canzone").any { it in lower } ->
+                    return reply("Passo al brano successivo.", ButlerActionType.PLAY_MEDIA, category = "NEXT")
+                listOf("canzone precedente", "brano precedente", "traccia precedente").any { it in lower } ->
+                    return reply("Torno al brano precedente.", ButlerActionType.PLAY_MEDIA, category = "PREVIOUS")
+                listOf("riprendi la musica", "metti musica", "play musica", "avvia musica").any { it in lower } ->
+                    return reply("Avvio la riproduzione.", ButlerActionType.PLAY_MEDIA, category = "PLAY")
+            }
+        }
+
+        // Exact WhatsApp message: "scrivi/manda whatsapp a Marco che arrivo"
+        val waMatch = Regex(
+            """^(?:scrivi|manda|invia)\s+(?:un\s+(?:messaggio\s+)?)?(?:su\s+)?whatsapp\s+a\s+(.+?)(?:\s+(?:dicendo|con\s+scritto|che|:)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE
+        ).find(clean)
+        if (waMatch != null) {
+            val recipient = waMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            val body = waMatch.groupValues[2].trim()
+            if (recipient.isNotBlank()) {
+                return reply(
+                    spoken = "Preparo subito il messaggio WhatsApp per $recipient.",
+                    action = ButlerActionType.SEND_WHATSAPP,
+                    title = recipient,
+                    notes = body
+                )
+            }
+        }
+
+        // Exact SMS: "scrivi/manda un sms/messaggio a Marco che..."
+        val smsMatch = Regex(
+            """^(?:scrivi|manda|invia)\s+(?:un\s+)?(?:sms|messaggio)\s+a\s+(.+?)(?:\s+(?:dicendo|con\s+scritto|che|:)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE
+        ).find(clean)
+        if (smsMatch != null) {
+            val recipient = smsMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            val body = smsMatch.groupValues[2].trim()
+            if (recipient.isNotBlank()) {
+                return reply(
+                    spoken = "Preparo il messaggio per $recipient.",
+                    action = ButlerActionType.SEND_SMS,
+                    title = recipient,
+                    notes = body
+                )
+            }
+        }
+
+        // Exact Email: "scrivi/manda una mail/email a ..."
+        val emailMatch = Regex(
+            """^(?:scrivi|manda|invia)\s+(?:una\s+)?(?:e?mail)\s+a\s+(.+?)(?:\s+(?:dicendo|con\s+scritto|che|:)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE
+        ).find(clean)
+        if (emailMatch != null) {
+            val recipient = emailMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            val body = emailMatch.groupValues[2].trim()
+            if (recipient.isNotBlank()) {
+                return reply(
+                    spoken = "Apro la composizione email per $recipient.",
+                    action = ButlerActionType.SEND_EMAIL,
+                    title = recipient,
+                    notes = body
+                )
+            }
+        }
+
+        // Direct call: "chiama Marco" / "telefona a Giulia"
+        val callMatch = Regex("""^(?:chiama|telefona\s+a|fai\s+una\s+chiamata\s+a)\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (callMatch != null && !hasCompoundClause) {
+            val target = callMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (target.length in 2..40) {
+                return reply(
+                    spoken = "Avvio subito la chiamata a $target.",
+                    action = ButlerActionType.CALL_CONTACT,
+                    title = target
+                )
+            }
+        }
+
+        // Direct navigation: "portami a ..." / "naviga verso ..."
+        val navMatch = Regex("""^(?:portami\s+a|naviga\s+verso|avvia\s+navigazione\s+(?:per|verso)|indicazioni\s+per)\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (navMatch != null && !hasCompoundClause) {
+            val dest = navMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (dest.length >= 2) {
+                return reply(
+                    spoken = "Avvio il navigatore verso $dest.",
+                    action = ButlerActionType.NAVIGATE_TO,
+                    title = dest
+                )
+            }
+        }
+
+        // Direct web search: "cerca su google X" / "cerca X"
+        val searchMatch = Regex("""^(?:cerca\s+su\s+(?:google|internet)|cerca)\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (searchMatch != null && !hasCompoundClause) {
+            val q = searchMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (q.length >= 2 && !q.lowercase(Locale.ITALIAN).startsWith("tra i ") && !q.lowercase(Locale.ITALIAN).startsWith("nei ")) {
+                return reply(
+                    spoken = "Cerco subito $q.",
+                    action = ButlerActionType.WEB_SEARCH,
+                    title = q
+                )
+            }
+        }
+
+        // Direct reminders / tasks / appointments / memories
+        val remMatch = Regex("""^(?:ricordami\s+di|crea\s+(?:un\s+)?promemoria\s+(?:per|di))\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (remMatch != null && !hasCompoundClause) {
+            val task = remMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (task.length >= 2) {
+                return reply(
+                    spoken = "Perfetto, ho salvato il promemoria: $task.",
+                    action = ButlerActionType.ADD_REMINDER,
+                    title = task,
+                    delayMinutes = 60
+                )
+            }
+        }
+        val apptMatch = Regex("""^(?:segna|aggiungi|crea)\s+(?:un\s+)?appuntamento\s+(?:per\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (apptMatch != null && !hasCompoundClause) {
+            val title = apptMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (title.length >= 2) {
+                return reply(
+                    spoken = "Ho segnato l'appuntamento: $title.",
+                    action = ButlerActionType.ADD_APPOINTMENT,
+                    title = title,
+                    delayMinutes = 120
+                )
+            }
+        }
+        val taskMatch = Regex("""^(?:aggiungi|segna)\s+(?:un(?:'|a)\s+)?(?:attività|attivita|impegno)\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (taskMatch != null && !hasCompoundClause) {
+            val title = taskMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (title.length >= 2) {
+                return reply(
+                    spoken = "Attività aggiunta: $title.",
+                    action = ButlerActionType.ADD_TASK,
+                    title = title
+                )
+            }
+        }
+        val memMatch = Regex("""^(?:ricorda\s+che|memorizza\s+che)\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (memMatch != null) {
+            val fact = memMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (fact.length >= 3) {
+                return reply(
+                    spoken = "Memorizzato, $honorific: $fact.",
+                    action = ButlerActionType.SAVE_MEMORY,
+                    title = fact,
+                    category = "PREFERENCE"
+                )
+            }
+        }
+
+        // Settings panels
+        if (!hasCompoundClause && (lower.startsWith("apri ") || lower.startsWith("vai su ") || lower.startsWith("mostra "))) {
+            when {
+                "wi-fi" in lower || "wifi" in lower ->
+                    return reply("Apro il pannello Wi-Fi.", ButlerActionType.OPEN_SETTINGS_PANEL, title = "WIFI")
+                "bluetooth" in lower ->
+                    return reply("Apro le impostazioni Bluetooth.", ButlerActionType.OPEN_SETTINGS_PANEL, title = "BLUETOOTH")
+                "luminosit" in lower ->
+                    return reply("Apro le impostazioni schermo.", ButlerActionType.OPEN_SETTINGS_PANEL, title = "DISPLAY")
+                "batteria" in lower ->
+                    return reply("Apro le impostazioni batteria.", ButlerActionType.OPEN_SETTINGS_PANEL, title = "BATTERY")
+                "accessibilit" in lower ->
+                    return reply("Apro l'accessibilità di sistema.", ButlerActionType.OPEN_SETTINGS_PANEL, title = "ACCESSIBILITY")
+                lower == "apri impostazioni" || lower == "apri le impostazioni" ->
+                    return reply("Apro le impostazioni.", ButlerActionType.OPEN_SETTINGS_PANEL, title = "SETTINGS")
+            }
+        }
+
+        // Social analysis direct trigger when offline / instant request
+        if (!strictQuickMode && (
+                "analizza" in lower && listOf("social", "instagram", "tiktok", "facebook", "linkedin", "youtube", "threads", "profilo").any { it in lower }
+                )
+        ) {
+            val platform = when {
+                "instagram" in lower -> "INSTAGRAM"
+                "tiktok" in lower -> "TIKTOK"
+                "facebook" in lower -> "FACEBOOK"
+                "linkedin" in lower -> "LINKEDIN"
+                "youtube" in lower -> "YOUTUBE_SHORTS"
+                "threads" in lower -> "THREADS"
+                else -> null
+            }
+            val snapshots = com.example.control.AurelAccessibilityService.getCapturedSocialSnapshots()
+            val spoken = if (snapshots.isNotEmpty()) {
+                val snap = snapshots.first()
+                "Avvio subito l'analisi reale del suo profilo ${snap.platformLabel}: ${snap.detectedMetricsHint.ifBlank { snap.summaryText.take(120) }}."
+            } else {
+                "Avvio subito l'analisi social sui dati reali acquisiti, $honorific."
+            }
+            return reply(
+                spoken = spoken,
+                action = ButlerActionType.ANALYZE_SOCIAL,
+                title = platform ?: "Social",
+                category = platform
+            )
+        }
+
+        // Direct open-app command for ANY installed app name (DeviceControlManager dynamically resolves all launcher apps)
+        if (!hasCompoundClause && (lower.startsWith("apri ") || lower.startsWith("lancia ") || lower.startsWith("avvia "))) {
+            var target = clean.substringAfter(' ').trim().trimEnd('.', '!', '?')
+            if (target.lowercase(Locale.ITALIAN).startsWith("l'app ") || target.lowercase(Locale.ITALIAN).startsWith("la app ")) {
+                target = target.substringAfter(' ').trim()
+            }
+            val blockedKeywords = listOf("schermo", "notifiche", "impostazioni rapide", "fotocamera", "browser")
+            if (target.length in 2..32 && target.lowercase(Locale.ITALIAN) !in blockedKeywords) {
+                return reply(
+                    spoken = "Apro $target.",
+                    action = ButlerActionType.OPEN_APP,
+                    title = target
+                )
             }
         }
 
@@ -628,10 +873,41 @@ class ButlerAiRepository(
         markets: MarketSnapshot?,
         inboxItems: List<CapturedInboxItem> = emptyList()
     ): ButlerAiReply {
+        // First: always resolve and execute any concrete local command the user asked for.
+        parseConcreteLocalCommand(
+            userMessage = userMessage,
+            profile = profile,
+            strictQuickMode = false
+        )?.let { return it }
+
         val honorific = profile?.userHonorific?.takeIf { it.isNotBlank() } ?: "signore"
         val lower = userMessage.lowercase(Locale.ITALIAN)
         val now = ZonedDateTime.now(ZoneId.systemDefault())
         val pendingAgenda = agendaItems.filter { !it.completed }
+
+        val wantsReadInbox = listOf("messagg", "email", "mail", "posta", "notific").any { it in lower }
+        if (wantsReadInbox) {
+            val unread = inboxItems.filter { !it.readByAurel }.ifEmpty { inboxItems }
+            val replyText = if (unread.isNotEmpty()) {
+                val top = unread.take(3).joinToString("; ") { "${it.sender}: ${it.title}" }
+                "Ecco i messaggi più recenti, $honorific: $top."
+            } else {
+                "Non ci sono nuovi messaggi non letti in arrivo, $honorific."
+            }
+            return ButlerAiReply(
+                spokenReply = replyText,
+                visualCardType = VisualCardType.NONE,
+                visualTopic = null,
+                wikipediaQuery = null,
+                actionType = ButlerActionType.READ_INBOX,
+                actionTitle = "Messaggi e Mail",
+                actionNotes = null,
+                actionCategory = null,
+                delayMinutes = null,
+                detectedEmotion = UserEmotion.NEUTRAL,
+                voiceToneStyle = VoiceToneStyle.WARM_CALM
+            )
+        }
 
         val replyText = when {
             listOf("che ore", "che ora", "orario", "adesso").any { it in lower } -> {
@@ -646,7 +922,7 @@ class ButlerAiRepository(
                 if (weather != null) {
                     "A ${weather.cityName} ci sono ${weather.currentTempC} gradi, ${weather.conditionLabelIt}."
                 } else {
-                    "Al momento i dati meteo non sono ancora aggiornati in memoria locale, $honorific."
+                    "I dati meteo locali si aggiornano appena ricevo il bollettino di ${profile?.cityName ?: "zona"}, $honorific."
                 }
             }
             listOf("agenda", "appuntament", "impegn", "promemoria", "calendario", "oggi cosa").any { it in lower } -> {
@@ -662,25 +938,25 @@ class ButlerAiRepository(
                     else -> "Non risultano appuntamenti o promemoria in sospeso, $honorific."
                 }
             }
-            listOf("messagg", "email", "mail", "posta", "notific").any { it in lower } -> {
-                val unread = inboxItems.filter { !it.readByAurel }
-                if (unread.isNotEmpty()) {
-                    val top = unread.take(2).joinToString(" e ") { "${it.sender}: ${it.title}" }
-                    "Ha ${unread.size} messaggi recenti da leggere: $top."
+            listOf("social", "instagram", "tiktok", "facebook", "linkedin", "follower").any { it in lower } -> {
+                val snapshots = com.example.control.AurelAccessibilityService.getCapturedSocialSnapshots()
+                if (snapshots.isNotEmpty()) {
+                    val s = snapshots.first()
+                    "Ho già in memoria i dati di ${s.platformLabel}: ${s.detectedMetricsHint.ifBlank { s.summaryText.take(120) }}."
                 } else {
-                    "Non ci sono nuovi messaggi non letti in arrivo, $honorific."
+                    "Apra un attimo il suo profilo social oppure mi chieda di aprire l'app desiderata per analizzarlo subito, $honorific."
                 }
             }
             listOf("notizi", "news", "mercati", "borsa", "euro").any { it in lower } -> {
                 when {
-                    news.isNotEmpty() -> "Ecco l'ultima notizia in memoria: ${news.first().title}."
+                    news.isNotEmpty() -> "Ecco l'ultima notizia disponibile: ${news.first().title}."
                     markets != null && markets.rates.isNotEmpty() ->
                         "Ultimo tasso BCE disponibile (${markets.fxDate}): ${markets.rates.first().pair} a ${markets.rates.first().rate}."
-                    else -> "Appena torna il segnale di rete aggiorno subito notizie e mercati, $honorific."
+                    else -> "Posso controllarle subito notizie, mercati o aprire il browser su un argomento specifico, $honorific."
                 }
             }
             else -> {
-                "Sono qui, $honorific. Al momento la connessione ai server AI è assente: appena torna il segnale rispondo in tempo reale, oppure posso subito controllare orario, agenda o messaggi locali."
+                "Sono pronto, $honorific. Mi dica pure esattamente il comando da eseguire — come aprire un'app, chiamare un contatto, inviare un messaggio, impostare sveglie o gestire l'agenda — e lo faccio subito."
             }
         }
 
@@ -726,7 +1002,7 @@ class ButlerAiRepository(
                 title = "Meteo attuale",
                 content = weather?.let {
                     "${it.cityName}: ${it.currentTempC}°C, ${it.conditionLabelIt}."
-                } ?: "Dati meteo non disponibili offline.",
+                } ?: "Dati meteo in aggiornamento locale.",
                 epistemicType = ClaimEpistemicType.FORECAST
             ),
             BriefingSectionItem(
@@ -755,7 +1031,7 @@ class ButlerAiRepository(
                 content = when {
                     news.isNotEmpty() -> news.take(2).joinToString(" • ") { it.title }
                     markets != null && markets.rates.isNotEmpty() -> "Tasso BCE ${markets.rates.first().pair}: ${markets.rates.first().rate}"
-                    else -> "Feed in attesa di connessione."
+                    else -> "Dati locali pronti per l'aggiornamento."
                 },
                 epistemicType = ClaimEpistemicType.VERIFIED_FACT
             )

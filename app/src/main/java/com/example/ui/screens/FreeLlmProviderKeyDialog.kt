@@ -54,31 +54,33 @@ import com.example.ui.theme.SurfaceElevated
 fun AddOrEditProviderKeyDialog(
     editingProvider: InAppFreeLlmProvider?,
     onDismiss: () -> Unit,
-    onSaveAndTest: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit
+    onSaveAndTest: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit,
+    initialPresetId: String = "mistral"
 ) {
     val quickPresets = remember {
         listOf("mistral", "groq", "cerebras", "gemini_openai", "openrouter", "deepseek", "github", "custom")
             .mapNotNull { FreeLlmProviderCatalog.findById(it) }
     }
-    var selectedPresetId by remember(editingProvider) {
-        mutableStateOf(editingProvider?.presetId ?: "mistral")
+    val initialPreset = remember(initialPresetId) {
+        FreeLlmProviderCatalog.findById(initialPresetId) ?: FreeLlmProviderCatalog.findById("mistral")
     }
-    var providerName by remember(editingProvider) {
-        mutableStateOf(editingProvider?.name ?: "Mistral AI")
+    var selectedPresetId by remember(editingProvider, initialPresetId) {
+        mutableStateOf(editingProvider?.presetId ?: initialPreset?.id ?: "mistral")
     }
-    var baseUrl by remember(editingProvider) {
+    var providerName by remember(editingProvider, initialPresetId) {
+        mutableStateOf(editingProvider?.name ?: initialPreset?.name ?: "Mistral AI")
+    }
+    var baseUrl by remember(editingProvider, initialPresetId) {
         mutableStateOf(
-            editingProvider?.baseUrl
-                ?: FreeLlmProviderCatalog.findById("mistral")?.baseUrl.orEmpty()
+            editingProvider?.baseUrl ?: initialPreset?.baseUrl.orEmpty()
         )
     }
     var apiKey by remember(editingProvider) {
         mutableStateOf(editingProvider?.apiKey.orEmpty())
     }
-    var modelId by remember(editingProvider) {
+    var modelId by remember(editingProvider, initialPresetId) {
         mutableStateOf(
-            editingProvider?.modelId
-                ?: FreeLlmProviderCatalog.findById("mistral")?.defaultModel.orEmpty()
+            editingProvider?.modelId ?: initialPreset?.defaultModel.orEmpty()
         )
     }
     var showKey by remember { mutableStateOf(false) }
@@ -98,6 +100,8 @@ fun AddOrEditProviderKeyDialog(
                 Text(
                     text = if (editingProvider != null) {
                         "Chiave API • ${editingProvider.name}"
+                    } else if (selectedPresetId == "mistral") {
+                        "Configura API Mistral AI"
                     } else {
                         "Aggiungi Chiave AI"
                     }
@@ -108,7 +112,7 @@ fun AddOrEditProviderKeyDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (editingProvider == null) {
                     Text(
-                        text = "Scegli un provider o usa il tuo endpoint OpenAI-compatibile:",
+                        text = "Scegli un provider (consigliato: Mistral AI per risposte immediate):",
                         style = MaterialTheme.typography.labelSmall,
                         color = IceBlue
                     )
@@ -148,7 +152,12 @@ fun AddOrEditProviderKeyDialog(
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key (es. chiave Mistral, gsk_..., AIza...)") },
+                    label = {
+                        Text(
+                            if (selectedPresetId == "mistral") "API Key Mistral (da console.mistral.ai)"
+                            else "API Key (es. chiave Mistral, gsk_..., AIza...)"
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -194,7 +203,7 @@ fun AddOrEditProviderKeyDialog(
                 ),
                 modifier = Modifier.testTag("confirm_provider_key_button")
             ) {
-                Text("Salva & Testa")
+                Text("Salva & Attiva Subito")
             }
         },
         dismissButton = {

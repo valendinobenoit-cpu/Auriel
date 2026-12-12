@@ -550,17 +550,25 @@ class AurelBackgroundService : Service() {
                     markets = marketsSnap,
                     inboxItems = inboxItems
                 )
+                val actionOutcome = if (localFallback.actionType != com.example.model.ButlerActionType.NONE) {
+                    executeButlerAndDeviceAction(localFallback)
+                } else ""
+                val finalMessage = if (actionOutcome.isNotBlank() && !actionOutcome.startsWith("App attiva")) {
+                    "${localFallback.spokenReply} $actionOutcome".trim()
+                } else {
+                    localFallback.spokenReply
+                }
                 repository.appendConversationMessage(
                     userId = LOCAL_USER_ID,
                     role = "AUREL",
-                    text = localFallback.spokenReply
+                    text = finalMessage
                 )
                 updateNotification(
                     if (wakeWordEnabled) "In ascolto discreto • Dica \"$configuredWakeWord\" o \"Jarvis\""
                     else "AUREL pronto in background"
                 )
                 if (speakAloud) {
-                    voiceEngine.speak(localFallback.spokenReply, localFallback.voiceToneStyle) {
+                    voiceEngine.speak(finalMessage, localFallback.voiceToneStyle) {
                         if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
                             scheduleDeferredWakeArm(delayMs = 900L)
                         }

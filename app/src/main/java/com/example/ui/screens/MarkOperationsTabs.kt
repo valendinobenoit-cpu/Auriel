@@ -457,7 +457,33 @@ private fun IntegratedAiRouterPanel(
             )
         }
 
+        val mistralProvider = initial.inAppProviders.firstOrNull { it.presetId == "mistral" }
+        val mistralReady = mistralProvider?.apiKey?.isNotBlank() == true
+
         Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                editingProvider = mistralProvider
+                showKeyDialog = true
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (mistralReady) SurfaceElevated else EmeraldVerified,
+                contentColor = if (mistralReady) EmeraldVerified else ObsidianBlack
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("configure_mistral_api_button")
+        ) {
+            Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (mistralReady) "API Mistral Attiva al #1 (Modifica chiave)"
+                else "Configura API Mistral (Risposte Istantanee)"
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
         Button(
             onClick = onTestActiveEngine,
             colors = ButtonDefaults.buttonColors(containerColor = IceBlue, contentColor = ObsidianBlack),
@@ -476,7 +502,7 @@ private fun IntegratedAiRouterPanel(
             Text(
                 text = testStatus,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (testStatus.startsWith("Errore")) CoralAlert else EmeraldVerified
+                color = EmeraldVerified
             )
         }
 
@@ -497,7 +523,7 @@ private fun IntegratedAiRouterPanel(
             ) {
                 Icon(Icons.Outlined.Key, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("+ Aggiungi chiave", color = EmeraldVerified)
+                Text("+ Altra chiave AI", color = EmeraldVerified)
             }
             OutlinedButton(
                 onClick = { showProviders = !showProviders },

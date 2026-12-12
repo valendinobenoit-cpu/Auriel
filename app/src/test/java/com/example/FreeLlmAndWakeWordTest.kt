@@ -1555,4 +1555,128 @@ class FreeLlmAndWakeWordTest {
         assertEquals(1, geminiCalls) // Skipped Gemini completely due to 5-min non-transient cooldown!
         assertTrue("Expected instant cooldown bypass under 1500ms, took ${secondElapsed}ms", secondElapsed < 1500L)
     }
+
+    @Test
+    fun `exact local commands execute requested action directly and offline fallback never reports connection errors`() {
+        val repo = com.example.ai.ButlerAiRepository(UnifiedAiEngine(firebaseAvailableOverride = { false }))
+
+        val callReply = repo.tryResolveInstantLocalCommand("Chiama Marco", profile = null)
+        assertNotNull(callReply)
+        assertEquals(com.example.model.ButlerActionType.CALL_CONTACT, callReply!!.actionType)
+        assertEquals("Marco", callReply.actionTitle)
+
+        val waReply = repo.tryResolveInstantLocalCommand("Scrivi su WhatsApp a Giulia dicendo arrivo tra 5 minuti", profile = null)
+        assertNotNull(waReply)
+        assertEquals(com.example.model.ButlerActionType.SEND_WHATSAPP, waReply!!.actionType)
+        assertEquals("Giulia", waReply.actionTitle)
+        assertEquals("arrivo tra 5 minuti", waReply.actionNotes)
+
+        val alarmReply = repo.tryResolveInstantLocalCommand("Imposta sveglia alle 7:30", profile = null)
+        assertNotNull(alarmReply)
+        assertEquals(com.example.model.ButlerActionType.SET_SYSTEM_ALARM, alarmReply!!.actionType)
+        assertEquals("07:30", alarmReply.actionTitle)
+
+        val appReply = repo.tryResolveInstantLocalCommand("Apri Spotify", profile = null)
+        assertNotNull(appReply)
+        assertEquals(com.example.model.ButlerActionType.OPEN_APP, appReply!!.actionType)
+        assertEquals("Spotify", appReply.actionTitle)
+
+        val remReply = repo.tryResolveInstantLocalCommand("Ricordami di inviare fattura", profile = null)
+        assertNotNull(remReply)
+        assertEquals(com.example.model.ButlerActionType.ADD_REMINDER, remReply!!.actionType)
+        assertEquals("inviare fattura", remReply.actionTitle)
+
+        val fallback = repo.buildOfflineFallbackReply(
+            userMessage = "Parliamone un momento",
+            profile = null,
+            agendaItems = emptyList(),
+            deviceEvents = emptyList(),
+            weather = null,
+            news = emptyList(),
+            markets = null
+        )
+        assertTrue(!fallback.spokenReply.contains("connessione", ignoreCase = true))
+        assertTrue(!fallback.spokenReply.contains("assente", ignoreCase = true))
+        assertTrue(!fallback.spokenReply.contains("errore", ignoreCase = true))
+    }
+
+    @Test
+    fun `concurrent failover switches seamlessly between slow Mistral and FreeLLMAPI within seconds`() = runTest {
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url.contains("mistral.example")) {
+                    // Simulate slow Mistral exceeding 950ms head-start
+                    repeat(70) {
+                        if (chain.call().isCanceled()) throw java.io.IOException("Canceled")
+                        Thread.sleep(50L)
+                    }
+                }
+                val bodyJson = """
+                    {
+                      "model": "kilo-auto/free",
+                      "choices": [
+                        {"message": {"content": "{\"spokenReply\":\"Switch immediato FreeLLMAPI completato.\",\"actionType\":\"NONE\"}"}}
+                      ],
+                      "usage": {"total_tokens": 10}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseAvailableOverride = { false }
+        )
+        engine.updateConfig(
+            FreeLlmConfig(
+                engineMode = AiEngineMode.AUTO,
+                inAppProviders = listOf(
+                    InAppFreeLlmProvider(
+                        id = "mistral",
+                        presetId = "mistral",
+                        name = "Mistral AI",
+                        baseUrl = "https://mistral.example/v1",
+                        apiKey = "test-mistral-key",
+                        modelId = "mistral-small-latest",
+                        enabled = true
+                    ),
+                    InAppFreeLlmProvider(
+                        id = "builtin_kilo",
+                        presetId = "kilo",
+                        name = "Kilo Gateway (Gratuito Anonimo)",
+                        baseUrl = "https://api.kilo.ai/api/gateway",
+                        apiKey = "",
+                        modelId = "kilo-auto/free",
+                        enabled = true
+                    )
+                )
+            )
+        )
+
+        val t0 = System.currentTimeMillis()
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            engine.generateStructuredJson(systemPrompt = "Test", userPrompt = "Ciao", fastLane = true)
+        }
+        val elapsedMs = System.currentTimeMillis() - t0
+
+        assertTrue("Expected concurrent Mistral->FreeLLMAPI failover success: ${res.exceptionOrNull()}", res.isSuccess)
+        assertTrue(res.getOrThrow().contains("Switch immediato FreeLLMAPI completato."))
+        assertTrue("Expected failover under 2600ms, took ${elapsedMs}ms", elapsedMs < 2600L)
+        assertEquals(1, engine.telemetry.value.totalRequests)
+    }
 }

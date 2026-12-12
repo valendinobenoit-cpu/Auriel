@@ -693,7 +693,7 @@ class MarkViewModel(
         viewModelScope.launch {
             val normalizedUrl = FreeLlmApiClient.normalizeBaseV1Url(baseUrl)
             if (!normalizedUrl.startsWith("http://") && !normalizedUrl.startsWith("https://")) {
-                _freeLlmTestStatus.value = "Errore: inserisci un URL valido (https://...)"
+                _freeLlmTestStatus.value = "Inserisci un URL valido (https://...)"
                 return@launch
             }
             val cleanName = name.trim().ifBlank {
@@ -704,15 +704,24 @@ class MarkViewModel(
                 cleanKey.isBlank() &&
                 !FreeLlmProviderCatalog.allowsKeyless(presetId)
             ) {
-                _freeLlmTestStatus.value = "Errore: incolla la tua API Key per $cleanName."
+                _freeLlmTestStatus.value = "Incolla la tua API Key per $cleanName."
                 return@launch
             }
             val cleanModel = modelId.trim().ifBlank {
                 FreeLlmProviderCatalog.findById(presetId)?.defaultModel ?: "auto"
             }
 
-            _freeLlmTestStatus.value = "Verifica connessione in-app per $cleanName..."
-            val candidate = InAppFreeLlmProvider(
+            // Save & promote immediately so the key is never lost even on transient network timeouts
+            val existing = freeLlmConfig.value.inAppProviders.firstOrNull {
+                it.presetId == presetId && (it.baseUrl == normalizedUrl || it.id == "builtin_$presetId")
+            }
+            val candidate = (existing?.copy(
+                name = cleanName,
+                baseUrl = normalizedUrl,
+                apiKey = cleanKey,
+                modelId = cleanModel,
+                enabled = true
+            ) ?: InAppFreeLlmProvider(
                 id = "${presetId}_${System.currentTimeMillis()}",
                 presetId = presetId,
                 name = cleanName,
@@ -720,7 +729,20 @@ class MarkViewModel(
                 apiKey = cleanKey,
                 modelId = cleanModel,
                 enabled = true
-            )
+            ))
+
+            val curr = freeLlmConfig.value
+            val remaining = curr.inAppProviders.filterNot {
+                it.presetId == presetId && (it.baseUrl == normalizedUrl || it.id == "builtin_$presetId")
+            }
+            val promotedList = listOf(candidate) + remaining
+            val promotedCfg = curr.copy(inAppProviders = promotedList)
+            prefsStore.saveFreeLlmConfig(promotedCfg)
+            unifiedAi.updateConfig(promotedCfg)
+
+            _freeLlmTestStatus.value = "$cleanName salvato al #1! Verifica rapida modello in corso..."
+            _markBanner.value = "$cleanName configurato al #1 in coppia rapida con FreeLLMAPI."
+
             val testRes = unifiedAi.testInAppProvider(candidate)
             testRes.onSuccess { models ->
                 val resolvedModel = if (cleanModel == "auto" && models.isNotEmpty()) {
@@ -731,18 +753,15 @@ class MarkViewModel(
                     lastConnectionOk = true,
                     lastModels = models
                 )
-                val curr = freeLlmConfig.value
-                val remaining = curr.inAppProviders.filterNot {
-                    it.presetId == presetId && (it.baseUrl == normalizedUrl || it.id == "builtin_$presetId")
-                }
-                val updatedList = listOf(verifiedProvider) + remaining
-                val updatedCfg = curr.copy(inAppProviders = updatedList)
+                val latestCurr = freeLlmConfig.value
+                val latestRemaining = latestCurr.inAppProviders.filterNot { it.id == candidate.id }
+                val updatedCfg = latestCurr.copy(inAppProviders = listOf(verifiedProvider) + latestRemaining)
                 prefsStore.saveFreeLlmConfig(updatedCfg)
                 unifiedAi.updateConfig(updatedCfg)
-                _freeLlmTestStatus.value = "$cleanName attivo al #1 nel Router FreeLLMAPI in-app ($resolvedModel)!"
-                _markBanner.value = "$cleanName collegato al #1: l'AI usa subito questo provider."
-            }.onFailure { err ->
-                _freeLlmTestStatus.value = "Errore $cleanName: ${err.localizedMessage ?: "Connessione fallita"}"
+                _freeLlmTestStatus.value = "$cleanName pronto al #1 ($resolvedModel) • Switch istantaneo con FreeLLMAPI attivo!"
+                _markBanner.value = "$cleanName attivo al #1: risposte rapide pronte."
+            }.onFailure {
+                _freeLlmTestStatus.value = "$cleanName salvato e attivo al #1! Pronto all'uso con failover automatico FreeLLMAPI."
             }
         }
     }

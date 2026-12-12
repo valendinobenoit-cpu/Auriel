@@ -412,9 +412,33 @@ internal fun AurelFloatingAssistantSheet(
                     markets = marketsSnap,
                     inboxItems = inboxItems
                 )
-                statusText = if (fromPowerAssist) "Risposta vocale in corso..." else localFallback.spokenReply
-                repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", localFallback.spokenReply)
-                voiceEngine.speak(localFallback.spokenReply, localFallback.voiceToneStyle) {
+                if (localFallback.actionType != ButlerActionType.NONE) {
+                    isExecuting = true
+                }
+                val actionMsg = try {
+                    if (localFallback.actionType != ButlerActionType.NONE) {
+                        executeOverlayAction(
+                            context = context,
+                            repository = repository,
+                            employeeRepo = employeeRepo,
+                            markRepo = markRepo,
+                            liveIntel = liveIntel,
+                            prefsStore = prefsStore,
+                            unifiedAi = unifiedAi,
+                            reply = localFallback
+                        )
+                    } else ""
+                } finally {
+                    isExecuting = false
+                }
+                val combined = if (actionMsg.isNotBlank() && !actionMsg.startsWith("App attiva")) {
+                    "${localFallback.spokenReply} $actionMsg".trim()
+                } else {
+                    localFallback.spokenReply
+                }
+                statusText = if (fromPowerAssist) "Risposta solo a voce..." else combined
+                repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", combined)
+                voiceEngine.speak(combined, localFallback.voiceToneStyle) {
                     if (fromPowerAssist) {
                         statusText = "Premi per parlare • Solo voce"
                     }
@@ -556,7 +580,7 @@ internal fun AurelFloatingAssistantSheet(
 
                 if (!fromPowerAssist && voiceError != null) {
                     Spacer(Modifier.height(4.dp))
-                    Text(voiceError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = CoralAlert)
+                    Text(voiceError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = BrushedSilver)
                 }
 
                 Spacer(Modifier.height(14.dp))
