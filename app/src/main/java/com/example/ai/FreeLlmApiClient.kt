@@ -13,23 +13,33 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
 import com.example.voice.ElevenLabsVoiceCatalog
 import com.example.voice.ElevenLabsVoiceConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -79,7 +89,7 @@ object FreeLlmProviderCatalog {
         FreeLlmProviderPreset("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "llama-3.3-70b", "Free tier ad altissima velocità • cloud.cerebras.ai"),
         FreeLlmProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free", "Modelli :free • openrouter.ai/keys"),
         FreeLlmProviderPreset("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "Meta-Llama-3.3-70B-Instruct", "Free tier Llama 70B • cloud.sambanova.ai"),
-        FreeLlmProviderPreset("mistral", "Mistral AI", "https://api.mistral.ai/v1", "mistral-small-latest", "Free tier Experiment • console.mistral.ai"),
+        FreeLlmProviderPreset("mistral", "Mistral AI", "https://api.mistral.ai/v1", "mistral-small-latest", "Risposte ultra-rapide • console.mistral.ai (MISTRAL_API_KEY)"),
         FreeLlmProviderPreset("gemini_openai", "Gemini (AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "Chiave AI Studio personale • aistudio.google.com/apikey"),
         FreeLlmProviderPreset("github", "GitHub Models", "https://models.inference.ai.azure.com", "gpt-4o-mini", "Token GitHub PAT gratuito • github.com/marketplace/models"),
         FreeLlmProviderPreset("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct", "Crediti gratuiti • build.nvidia.com"),
@@ -165,20 +175,52 @@ object FreeLlmProviderCatalog {
         }
     )
 
-    fun defaultInAppProviders(): List<InAppFreeLlmProvider> = presets.map { preset ->
-        val buildKey = buildTimeKeyForPreset(preset.id)
-        val isReady = buildKey.isNotBlank() || preset.allowsKeyless
-        InAppFreeLlmProvider(
-            id = "builtin_${preset.id}",
-            presetId = preset.id,
-            name = preset.name,
-            baseUrl = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl),
-            apiKey = buildKey,
-            modelId = preset.defaultModel,
-            enabled = isReady,
-            lastConnectionOk = isReady,
-            lastModels = listOf(preset.defaultModel)
-        )
+    fun defaultInAppProviders(
+        keyProvider: (String) -> String = ::buildTimeKeyForPreset
+    ): List<InAppFreeLlmProvider> {
+        val all = presets.map { preset ->
+            val buildKey = sanitizeBuildSecret(keyProvider(preset.id))
+            val isReady = buildKey.isNotBlank() || preset.allowsKeyless
+            InAppFreeLlmProvider(
+                id = "builtin_${preset.id}",
+                presetId = preset.id,
+                name = preset.name,
+                baseUrl = FreeLlmApiClient.normalizeBaseV1Url(preset.baseUrl),
+                apiKey = buildKey,
+                modelId = preset.defaultModel,
+                enabled = isReady,
+                lastConnectionOk = isReady,
+                lastModels = listOf(preset.defaultModel)
+            )
+        }
+        val keyed = all.filter { it.apiKey.isNotBlank() }
+        val keyless = all.filter { it.apiKey.isBlank() && allowsKeyless(it.presetId) }
+        val unkeyed = all.filter { it.apiKey.isBlank() && !allowsKeyless(it.presetId) }
+        return keyed + keyless + unkeyed
+    }
+
+    fun mergeWithBuildSecrets(
+        stored: List<InAppFreeLlmProvider>,
+        keyProvider: (String) -> String = ::buildTimeKeyForPreset
+    ): List<InAppFreeLlmProvider> {
+        val newlyHydratedIds = mutableSetOf<String>()
+        val updated = stored.map { provider ->
+            if (provider.apiKey.isBlank()) {
+                val buildKey = sanitizeBuildSecret(keyProvider(provider.presetId))
+                if (buildKey.isNotBlank()) {
+                    newlyHydratedIds.add(provider.id)
+                    provider.copy(apiKey = buildKey, enabled = true, lastConnectionOk = true)
+                } else {
+                    provider
+                }
+            } else {
+                provider
+            }
+        }
+        if (newlyHydratedIds.isEmpty()) return updated
+        val promoted = updated.filter { it.id in newlyHydratedIds }
+        val rest = updated.filterNot { it.id in newlyHydratedIds }
+        return promoted + rest
     }
 }
 
@@ -316,14 +358,7 @@ class IntegrationsPreferencesStore(private val context: Context) {
         val parsedProviders = if (rawProviders.isNullOrBlank()) {
             FreeLlmProviderCatalog.defaultInAppProviders()
         } else {
-            val rawList = parseInAppProviders(rawProviders).map { provider ->
-                if (provider.apiKey.isBlank()) {
-                    val buildKey = FreeLlmProviderCatalog.buildTimeKeyForPreset(provider.presetId)
-                    if (buildKey.isNotBlank()) provider.copy(apiKey = buildKey, enabled = true, lastConnectionOk = true) else provider
-                } else {
-                    provider
-                }
-            }
+            val rawList = FreeLlmProviderCatalog.mergeWithBuildSecrets(parseInAppProviders(rawProviders))
             val schemaVersion = prefs[Keys.IN_APP_PROVIDERS_SCHEMA_VERSION] ?: 0
             if (rawList.size >= 10) {
                 val defaultsById = FreeLlmProviderCatalog.defaultInAppProviders().associateBy { it.presetId }
@@ -587,11 +622,49 @@ class IntegrationsPreferencesStore(private val context: Context) {
  */
 class FreeLlmApiClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
+        )
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+        .readTimeout(6_500, TimeUnit.MILLISECONDS)
+        .writeTimeout(4_000, TimeUnit.MILLISECONDS)
+        .callTimeout(7_500, TimeUnit.MILLISECONDS)
         .build()
 ) {
+    private val directEndpointCache = ConcurrentHashMap<String, String>()
+    private val resolvedModelCache = ConcurrentHashMap<String, String>()
+
+    suspend fun warmupConnections(providers: List<InAppFreeLlmProvider>) = withContext(Dispatchers.IO) {
+        val uniqueTargets = providers
+            .asSequence()
+            .filter { it.enabled }
+            .map { provider -> normalizeBaseV1Url(provider.baseUrl) }
+            .filter { it.startsWith("https://") || it.startsWith("http://") }
+            .distinct()
+            .take(6)
+            .toList()
+        if (uniqueTargets.isEmpty()) return@withContext
+        coroutineScope {
+            uniqueTargets.map { v1 ->
+                async {
+                    withTimeoutOrNull(450L) {
+                        runCatching {
+                            val req = Request.Builder()
+                                .url("$v1/models")
+                                .head()
+                                .header("Accept", "application/json")
+                                .build()
+                            http.newCall(req).execute().close()
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
     internal fun normalizeBaseV1Url(raw: String): String =
         FreeLlmApiClient.normalizeBaseV1Url(raw)
 
@@ -634,6 +707,7 @@ class FreeLlmApiClient(
             .connectTimeout(350, TimeUnit.MILLISECONDS)
             .readTimeout(650, TimeUnit.MILLISECONDS)
             .writeTimeout(350, TimeUnit.MILLISECONDS)
+            .callTimeout(1500, TimeUnit.MILLISECONDS)
             .build()
 
         val found = AtomicReference<Pair<String, List<String>>?>(null)
@@ -764,6 +838,8 @@ class FreeLlmApiClient(
 
             val parsed = parseChatCompletionResponse(firstAttempt.body, modelToUse, expectJsonObject)
             Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -819,9 +895,15 @@ class FreeLlmApiClient(
 
             var modelToUse = resolveProviderModel(provider)
             if (provider.presetId == "aihorde" && (modelToUse.equals("auto", ignoreCase = true) || modelToUse.isBlank())) {
-                val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
-                if (liveModels.isNotEmpty()) {
-                    modelToUse = pickPreferredModel(liveModels)
+                val cachedModel = resolvedModelCache[provider.id]
+                if (!cachedModel.isNullOrBlank()) {
+                    modelToUse = cachedModel
+                } else {
+                    val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
+                    if (liveModels.isNotEmpty()) {
+                        modelToUse = pickPreferredModel(liveModels)
+                        resolvedModelCache[provider.id] = modelToUse
+                    }
                 }
             }
             val extraHeaders = if (provider.presetId == "openrouter" || v1.contains("openrouter.ai", ignoreCase = true)) {
@@ -837,7 +919,7 @@ class FreeLlmApiClient(
                 v1
             } else null
 
-            var activeDirectEndpoint: String? = null
+            var activeDirectEndpoint: String? = directEndpointCache[v1]
             var attempt = executeCompletionCall(
                 v1Url = v1,
                 apiKey = effectiveKey,
@@ -846,10 +928,11 @@ class FreeLlmApiClient(
                 includeJsonResponseFormat = expectJsonObject,
                 maxTokens = maxTokens,
                 extraHeaders = extraHeaders,
-                directEndpointUrl = null
+                directEndpointUrl = activeDirectEndpoint
             )
-            if (completionUrlOverride != null && attempt.httpCode in listOf(404, 405)) {
+            if (activeDirectEndpoint == null && completionUrlOverride != null && attempt.httpCode in listOf(404, 405)) {
                 activeDirectEndpoint = completionUrlOverride
+                directEndpointCache[v1] = completionUrlOverride
                 attempt = executeCompletionCall(
                     v1Url = v1,
                     apiKey = effectiveKey,
@@ -882,7 +965,7 @@ class FreeLlmApiClient(
 
             if (!attempt.isSuccess &&
                 attempt.httpCode in listOf(400, 404, 422) &&
-                provider.presetId in setOf("kilo", "ovh", "aihorde")
+                provider.presetId in setOf("kilo", "ovh", "aihorde", "mistral")
             ) {
                 val liveModels = testModelsEndpoint(v1, effectiveKey).getOrNull().orEmpty()
                 val fallbackModel = when (provider.presetId) {
@@ -893,11 +976,13 @@ class FreeLlmApiClient(
                             ?: liveModels.firstOrNull { it != modelToUse }
                     }
                     else -> pickPreferredModel(
-                        liveModels.filter { it != modelToUse && !it.equals("auto", ignoreCase = true) }
+                        models = liveModels.filter { it != modelToUse && !it.equals("auto", ignoreCase = true) },
+                        presetId = provider.presetId
                     ).takeIf { it != "auto" }
                 }
                 if (!fallbackModel.isNullOrBlank()) {
                     modelToUse = fallbackModel
+                    resolvedModelCache[provider.id] = fallbackModel
                     attempt = executeCompletionCall(
                         v1Url = v1,
                         apiKey = effectiveKey,
@@ -931,6 +1016,8 @@ class FreeLlmApiClient(
 
             val parsed = parseChatCompletionResponse(attempt.body, modelToUse, expectJsonObject)
             Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -944,10 +1031,14 @@ class FreeLlmApiClient(
         return FreeLlmProviderCatalog.findById(provider.presetId)?.defaultModel ?: "auto"
     }
 
-    private fun pickPreferredModel(models: List<String>): String {
+    private fun pickPreferredModel(models: List<String>, presetId: String = ""): String {
         val clean = models.map { it.trim() }.filter { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
         if (clean.isEmpty()) return "auto"
-        val priorityTokens = listOf("llama", "qwen", "mistral", "gemma", "deepseek", "hermes")
+        val priorityTokens = if (presetId == "mistral") {
+            listOf("mistral-small-latest", "mistral-small", "ministral-3", "ministral", "mistral")
+        } else {
+            listOf("llama", "qwen", "mistral", "gemma", "deepseek", "hermes")
+        }
         for (token in priorityTokens) {
             val match = clean.firstOrNull { it.contains(token, ignoreCase = true) }
             if (match != null) return match
@@ -961,7 +1052,7 @@ class FreeLlmApiClient(
         val body: String
     )
 
-    private fun executeCompletionCall(
+    private suspend fun executeCompletionCall(
         v1Url: String,
         apiKey: String,
         modelToUse: String,
@@ -970,7 +1061,7 @@ class FreeLlmApiClient(
         maxTokens: Int,
         extraHeaders: Map<String, String> = emptyMap(),
         directEndpointUrl: String? = null
-    ): RawHttpAttempt {
+    ): RawHttpAttempt = suspendCancellableCoroutine { cont ->
         val payload = JSONObject().apply {
             put("model", modelToUse)
             put("messages", messages)
@@ -989,13 +1080,28 @@ class FreeLlmApiClient(
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
         extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
-        http.newCall(reqBuilder.build()).execute().use { resp ->
-            return RawHttpAttempt(
-                isSuccess = resp.isSuccessful,
-                httpCode = resp.code,
-                body = resp.body?.string().orEmpty()
-            )
-        }
+        val call = http.newCall(reqBuilder.build())
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWith(Result.failure(e))
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    val result = RawHttpAttempt(
+                        isSuccess = resp.isSuccessful,
+                        httpCode = resp.code,
+                        body = resp.body?.string().orEmpty()
+                    )
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.success(result))
+                    }
+                }
+            }
+        })
     }
 
     companion object {

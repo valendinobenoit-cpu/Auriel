@@ -9,20 +9,24 @@ import com.example.model.ApprovalRiskCategory
 import com.example.model.AutonomousStep
 import com.example.model.AutonomousTask
 import com.example.model.AutonomousTaskStatus
+import com.example.model.CapturedInboxItem
 import com.example.model.DeviceCalendarEvent
 import com.example.model.MarkCompanyLead
 import com.example.model.MarkDealOffer
 import com.example.model.PendingApproval
 import com.example.model.ProactiveCategory
 import com.example.model.ProactiveSuggestion
+import com.example.model.SocialGrowthAnalysis
 import com.example.model.SocialPlatform
 import com.example.model.SocialPost
 import com.example.model.SocialPostStatus
+import com.example.model.SocialScreenSnapshot
 import com.example.model.VideoProject
 import com.example.model.WorkDocument
 import com.example.model.WorkDocumentType
 import com.example.model.WorkOverviewReport
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
@@ -209,6 +213,121 @@ class AutonomousEmployeeEngine(
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    suspend fun analyzeSocialSituation(
+        platformFilter: SocialPlatform? = null,
+        socialSnapshots: List<SocialScreenSnapshot>,
+        socialInboxItems: List<CapturedInboxItem>,
+        socialPosts: List<SocialPost>,
+        unifiedContext: String
+    ): Result<SocialGrowthAnalysis> {
+        val targetSnapshots = if (platformFilter != null) {
+            socialSnapshots.filter {
+                it.platformLabel.contains(platformFilter.labelIt, ignoreCase = true) ||
+                    it.platformLabel.contains(platformFilter.name, ignoreCase = true)
+            }.ifEmpty { socialSnapshots }
+        } else {
+            socialSnapshots
+        }
+
+        val targetInbox = if (platformFilter != null) {
+            socialInboxItems.filter {
+                it.sourceApp.contains(platformFilter.labelIt, ignoreCase = true) ||
+                    it.packageName.contains(platformFilter.name, ignoreCase = true)
+            }.ifEmpty { socialInboxItems }
+        } else {
+            socialInboxItems
+        }
+
+        val targetPosts = if (platformFilter != null) {
+            socialPosts.filter { it.platform.equals(platformFilter.name, ignoreCase = true) }.ifEmpty { socialPosts }
+        } else {
+            socialPosts
+        }
+
+        if (targetSnapshots.isEmpty() && targetInbox.isEmpty() && targetPosts.isEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    "Nessun dato social acquisito finora: attivi Accessibilità e apra Instagram, TikTok, Facebook, LinkedIn o YouTube per analizzare il profilo reale."
+                )
+            )
+        }
+
+        return try {
+            val realDataSummary = buildString {
+                if (targetSnapshots.isNotEmpty()) {
+                    appendLine("SCHERMATE SOCIAL REALI LETTE SUL DISPOSITIVO (${targetSnapshots.size}):")
+                    targetSnapshots.take(6).forEach { snap ->
+                        appendLine("- Piattaforma: ${snap.platformLabel}")
+                        if (snap.detectedMetricsHint.isNotBlank()) {
+                            appendLine("  Metriche rilevate: ${snap.detectedMetricsHint}")
+                        }
+                        appendLine("  Contenuto letto: ${snap.summaryText.take(1200)}")
+                    }
+                }
+                if (targetInbox.isNotEmpty()) {
+                    appendLine("\nNOTIFICHE & INTERAZIONI SOCIAL REALI (${targetInbox.size}):")
+                    targetInbox.take(10).forEach { msg ->
+                        appendLine("- [${msg.sourceApp}] ${msg.sender}: ${msg.title} — ${msg.bodyPreview.take(120)}")
+                    }
+                }
+                if (targetPosts.isNotEmpty()) {
+                    appendLine("\nBOZZE E POST IN PIANO EDITORIALE (${targetPosts.size}):")
+                    targetPosts.take(6).forEach { p ->
+                        appendLine("- [${SocialPlatform.fromRaw(p.platform).labelIt} | ${p.status}] ${p.title}: ${p.caption.take(140)}")
+                    }
+                }
+            }.trimIndent()
+
+            val targetLabel = platformFilter?.labelIt
+                ?: targetSnapshots.firstOrNull()?.platformLabel
+                ?: "Account Social"
+
+            val userPrompt = """
+                Analizza la situazione reale di crescita dell'account social "$targetLabel" dell'utente e fornisci miglioramenti pratici e subito attuabili.
+                IMPORTANTE: basati SOLO sui dati reali acquisiti qui sotto; se una metrica non è presente sullo schermo acquisito, NON inventarla e suggerisci quale schermata aprire (es. Insights o Profilo) per completare il quadro.
+
+                $realDataSummary
+
+                CONTESTO ATTIVITÀ / BRAND:
+                $unifiedContext
+            """.trimIndent()
+
+            val raw = unifiedAi.generateStructuredJson(
+                systemPrompt = "Sei il Direttore Strategia Social di AUREL. Analizzi dati reali acquisiti dal telefono senza mai inventare statistiche finte e produci strategie concrete di crescita.",
+                userPrompt = userPrompt,
+                maxOutputTokens = 2048,
+                jsonExampleHint = """{"platformLabel":"Instagram","healthScore":74,"situationSummary":"...","strengths":["..."],"weaknesses":["..."],"actionableImprovements":["...","...","..."],"nextContentIdea":"..."}"""
+            ).getOrElse { return Result.failure(it) }
+
+            val obj = JSONObject(raw)
+            fun parseStringArray(key: String): List<String> {
+                val arr: JSONArray = obj.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).mapNotNull { idx ->
+                    arr.optString(idx)?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                }
+            }
+
+            Result.success(
+                SocialGrowthAnalysis(
+                    platformLabel = obj.optString("platformLabel").takeIf { it.isNotBlank() && it != "null" } ?: targetLabel,
+                    healthScore = obj.optInt("healthScore", 65).coerceIn(0, 100),
+                    situationSummary = obj.optString("situationSummary").takeIf { it.isNotBlank() && it != "null" }
+                        ?: "Analisi completata sui dati reali acquisiti per $targetLabel.",
+                    strengths = parseStringArray("strengths"),
+                    weaknesses = parseStringArray("weaknesses"),
+                    actionableImprovements = parseStringArray("actionableImprovements"),
+                    nextContentIdea = obj.optString("nextContentIdea").takeIf { it.isNotBlank() && it != "null" } ?: "",
+                    analyzedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Social situation analysis failed", e)
+            Result.failure(e)
         }
     }
 

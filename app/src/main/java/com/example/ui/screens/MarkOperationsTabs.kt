@@ -232,9 +232,13 @@ fun LazyListScope.markLogsAndMemorySection(
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (telemetry.totalEstimatedTokens > dailyCapTokens * 0.85) AmberForecast else EmeraldVerified
             )
-            telemetry.lastFallbackNotice?.let {
+            if (telemetry.lastFallbackNotice != null) {
                 Spacer(Modifier.height(4.dp))
-                Text(it, style = MaterialTheme.typography.labelSmall, color = AmberForecast)
+                Text(
+                    text = "Switch AI automatico attivo • Risposta garantita",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = IceBlue
+                )
             }
             Spacer(Modifier.height(10.dp))
             Button(
@@ -378,9 +382,11 @@ private fun IntegratedAiRouterPanel(
                 it.modelId.contains(q, ignoreCase = true)
         }
     }
-    val keyedCount = initial.activeInAppProviders.count {
+    val keyedProviders = initial.activeInAppProviders.filter {
         it.apiKey.isNotBlank() || it.baseUrl.startsWith("http://")
     }
+    val keyedCount = keyedProviders.size
+    val firstKeyedName = keyedProviders.firstOrNull()?.name
     val anonCount = initial.activeInAppProviders.count {
         it.apiKey.isBlank() &&
             !it.baseUrl.startsWith("http://") &&
@@ -399,7 +405,7 @@ private fun IntegratedAiRouterPanel(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Di default FreeLLMAPI attiva solo le 4 AI con Piano Gratuito Anonimo senza chiave (Kilo, Pollinations, OVHcloud AI, AI Horde); i provider che richiedono API Key restano disattivati finché non aggiungi la chiave.",
+            text = "Quando imposti MISTRAL_API_KEY o una chiave AI, Aurel usa quel provider rapido al #1; senza chiavi restano attivi Gemini AI e le 4 AI gratuite anonime (Kilo, Pollinations, OVHcloud AI, AI Horde).",
             style = MaterialTheme.typography.bodyMedium,
             color = BrushedSilver
         )
@@ -435,9 +441,17 @@ private fun IntegratedAiRouterPanel(
         ) {
             SectionBadge(
                 label = when (initial.engineMode) {
-                    AiEngineMode.AUTO -> "Auto • $anonCount AI Anonime + Gemini"
+                    AiEngineMode.AUTO -> if (firstKeyedName != null) {
+                        "Auto • $firstKeyedName + Gemini ($anonCount anonime)"
+                    } else {
+                        "Auto • $anonCount AI Anonime + Gemini"
+                    }
                     AiEngineMode.GEMINI_ONLY -> "Gemini AI Integrato • Sempre Attivo"
-                    AiEngineMode.FREELMMAPI_ONLY -> "FreeLLMAPI • $anonCount Anonime ($keyedCount con chiave)"
+                    AiEngineMode.FREELMMAPI_ONLY -> if (firstKeyedName != null) {
+                        "FreeLLMAPI • $firstKeyedName ($keyedCount chiavi, $anonCount anonime)"
+                    } else {
+                        "FreeLLMAPI • $anonCount Anonime ($keyedCount con chiave)"
+                    }
                 },
                 accent = EmeraldVerified
             )

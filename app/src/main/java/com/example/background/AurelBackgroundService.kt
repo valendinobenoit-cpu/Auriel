@@ -23,6 +23,7 @@ import com.example.R
 import com.example.ai.ButlerAiRepository
 import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.UnifiedAiEngine
+import com.example.control.AurelAccessibilityService
 import com.example.control.DeviceControlManager
 import com.example.data.ButlerRepository
 import com.example.data.DeviceCalendarReader
@@ -39,6 +40,7 @@ import com.example.model.CapturedInboxItem
 import com.example.model.InboxChannel
 import com.example.model.MemoryCategory
 import com.example.model.PriorityLevel
+import com.example.model.SocialPlatform
 import com.example.model.VoiceGender
 import com.example.network.LiveIntelRepository
 import com.example.voice.AurelVoiceEngine
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 private const val TAG = "AurelBgService"
@@ -357,6 +360,9 @@ class AurelBackgroundService : Service() {
     private fun armBackgroundWakeWord() {
         val word = configuredWakeWord.ifBlank { "Aurel" }
         wakeAutoPaused = false
+        serviceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            unifiedAi.warmupFastProviders()
+        }
         updateNotification("In ascolto discreto • Dica \"$word\" o \"Jarvis\"")
         voiceEngine.startWakeWordListening(
             wakeWord = word,
@@ -404,26 +410,86 @@ class AurelBackgroundService : Service() {
         fromVoiceConversation: Boolean = true
     ) {
         serviceScope.launch {
-            unifiedAi.updateConfig(prefsStore.freeLlmConfig.first())
-            updateNotification("Elaboro (${unifiedAi.telemetry.value.lastProviderLabel}): \"${userText.take(55)}\"")
-            repository.ensureDefaultsInitialized(LOCAL_USER_ID, null)
-            repository.appendConversationMessage(LOCAL_USER_ID, "USER", userText)
-
             val profile = repository.observeProfile(LOCAL_USER_ID).firstOrNull()
-            val memories = repository.observeMemories(LOCAL_USER_ID).firstOrNull().orEmpty()
-            val agenda = repository.observeAgendaItems(LOCAL_USER_ID).firstOrNull().orEmpty()
-            val history = repository.observeConversations(LOCAL_USER_ID).firstOrNull().orEmpty()
-            val inboxItems = employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty()
-            val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
+            val instantReply = aiRepository.tryResolveInstantLocalCommand(userText, profile)
+            if (instantReply != null) {
+                val actionOutcome = executeButlerAndDeviceAction(instantReply)
+                val finalMessage = if (actionOutcome.isNotBlank() && !actionOutcome.startsWith("App attiva")) {
+                    "${instantReply.spokenReply} $actionOutcome".trim()
+                } else {
+                    instantReply.spokenReply
+                }
+                serviceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.ensureDefaultsInitialized(LOCAL_USER_ID, null)
+                    repository.appendConversationMessage(LOCAL_USER_ID, "USER", userText)
+                    repository.appendConversationMessage(
+                        userId = LOCAL_USER_ID,
+                        role = "AUREL",
+                        text = finalMessage,
+                        visualTopic = instantReply.visualTopic,
+                        visualCategory = instantReply.visualCardType.name
+                    )
+                }
+                updateNotification(finalMessage)
+                val keepConversationOpen = fromVoiceConversation &&
+                    (profile?.continuousListening != false) &&
+                    !stoppedByUser &&
+                    hasMicPermission() &&
+                    !com.example.voice.AurelMicCoordinator.isForegroundBusy()
+                if (speakAloud) {
+                    voiceEngine.speak(finalMessage, instantReply.voiceToneStyle) {
+                        if (keepConversationOpen) {
+                            startBackgroundVoiceCapture(isFollowUp = true)
+                        } else if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
+                            scheduleDeferredWakeArm(delayMs = 900L)
+                        }
+                    }
+                } else if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
+                    scheduleDeferredWakeArm(delayMs = 900L)
+                }
+                return@launch
+            }
 
-            val allowExternalIntel = prefsStore.privacyConsentConfig.first().externalServicesConsent
+            unifiedAi.updateConfig(prefsStore.freeLlmConfig.first())
+            updateNotification("AUREL • Elaboro la richiesta...")
+            serviceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                repository.ensureDefaultsInitialized(LOCAL_USER_ID, null)
+                repository.appendConversationMessage(LOCAL_USER_ID, "USER", userText)
+            }
+
+            val memoriesJob = async(kotlinx.coroutines.Dispatchers.IO) { repository.observeMemories(LOCAL_USER_ID).firstOrNull().orEmpty() }
+            val agendaJob = async(kotlinx.coroutines.Dispatchers.IO) { repository.observeAgendaItems(LOCAL_USER_ID).firstOrNull().orEmpty() }
+            val historyJob = async(kotlinx.coroutines.Dispatchers.IO) { repository.observeConversations(LOCAL_USER_ID).firstOrNull().orEmpty() }
+            val inboxJob = async(kotlinx.coroutines.Dispatchers.IO) { employeeRepo.observeInboxItems(LOCAL_USER_ID).firstOrNull().orEmpty() }
+            val eventsJob = async(kotlinx.coroutines.Dispatchers.IO) { DeviceCalendarReader.readUpcomingEvents(applicationContext) }
+            val fetchLiveIntelJob = async(kotlinx.coroutines.Dispatchers.IO) {
+                needsLiveIntelForBgQuery(userText) && prefsStore.privacyConsentConfig.first().externalServicesConsent
+            }
+
+            val memories = memoriesJob.await()
+            val agenda = agendaJob.await()
+            val history = historyJob.await()
+            val inboxItems = inboxJob.await()
+            val deviceEvents = eventsJob.await()
+            val allowExternalIntel = fetchLiveIntelJob.await()
+
             val city = profile?.cityName ?: "Milano"
             val lat = profile?.latitude ?: 45.4642
             val lon = profile?.longitude ?: 9.1900
 
-            val weatherJob = async { if (allowExternalIntel) liveIntel.fetchWeather(city, lat, lon).getOrNull() else null }
-            val newsJob = async { if (allowExternalIntel) liveIntel.fetchLiveNews().getOrNull().orEmpty() else emptyList() }
-            val marketsJob = async { if (allowExternalIntel) liveIntel.fetchLiveMarkets().getOrNull() else null }
+            val weatherJob = async(kotlinx.coroutines.Dispatchers.IO) {
+                if (allowExternalIntel) withTimeoutOrNull(700L) { liveIntel.fetchWeather(city, lat, lon).getOrNull() } else null
+            }
+            val newsJob = async(kotlinx.coroutines.Dispatchers.IO) {
+                if (allowExternalIntel) withTimeoutOrNull(700L) { liveIntel.fetchLiveNews().getOrNull().orEmpty() } ?: emptyList() else emptyList()
+            }
+            val marketsJob = async(kotlinx.coroutines.Dispatchers.IO) {
+                if (allowExternalIntel) withTimeoutOrNull(700L) { liveIntel.fetchLiveMarkets().getOrNull() } else null
+            }
+
+            val weatherSnap = weatherJob.await()
+            val newsSnap = newsJob.await()
+            val marketsSnap = marketsJob.await()
 
             val replyRes = aiRepository.askAurel(
                 userMessage = userText,
@@ -432,10 +498,11 @@ class AurelBackgroundService : Service() {
                 agendaItems = agenda,
                 deviceEvents = deviceEvents,
                 recentMessages = history,
-                weather = weatherJob.await(),
-                news = newsJob.await(),
-                markets = marketsJob.await(),
-                inboxItems = inboxItems
+                weather = weatherSnap,
+                news = newsSnap,
+                markets = marketsSnap,
+                inboxItems = inboxItems,
+                fastQuickMode = fromVoiceConversation
             )
 
             replyRes.onSuccess { reply ->
@@ -472,11 +539,28 @@ class AurelBackgroundService : Service() {
                 } else if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
                     scheduleDeferredWakeArm(delayMs = 900L)
                 }
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Errore comunicazione AI in background."
-                updateNotification(msg)
+            }.onFailure {
+                val localFallback = aiRepository.buildOfflineFallbackReply(
+                    userMessage = userText,
+                    profile = profile,
+                    agendaItems = agenda,
+                    deviceEvents = deviceEvents,
+                    weather = weatherSnap,
+                    news = newsSnap,
+                    markets = marketsSnap,
+                    inboxItems = inboxItems
+                )
+                repository.appendConversationMessage(
+                    userId = LOCAL_USER_ID,
+                    role = "AUREL",
+                    text = localFallback.spokenReply
+                )
+                updateNotification(
+                    if (wakeWordEnabled) "In ascolto discreto • Dica \"$configuredWakeWord\" o \"Jarvis\""
+                    else "AUREL pronto in background"
+                )
                 if (speakAloud) {
-                    voiceEngine.speak("Mi scusi, ho avuto un piccolo problema di connessione con l'AI.") {
+                    voiceEngine.speak(localFallback.spokenReply, localFallback.voiceToneStyle) {
                         if (!stoppedByUser && wakeWordEnabled && hasMicPermission()) {
                             scheduleDeferredWakeArm(delayMs = 900L)
                         }
@@ -497,15 +581,23 @@ class AurelBackgroundService : Service() {
             val deviceEvents = DeviceCalendarReader.readUpcomingEvents(applicationContext)
 
             val allowExternalIntel = prefsStore.privacyConsentConfig.first().externalServicesConsent
-            val weather = if (allowExternalIntel) {
-                liveIntel.fetchWeather(
-                    profile?.cityName ?: "Milano",
-                    profile?.latitude ?: 45.4642,
-                    profile?.longitude ?: 9.1900
-                ).getOrNull()
-            } else null
-            val news = if (allowExternalIntel) liveIntel.fetchLiveNews().getOrNull().orEmpty() else emptyList()
-            val markets = if (allowExternalIntel) liveIntel.fetchLiveMarkets().getOrNull() else null
+            val weatherJob = async {
+                if (allowExternalIntel) {
+                    withTimeoutOrNull(1_200L) {
+                        liveIntel.fetchWeather(
+                            profile?.cityName ?: "Milano",
+                            profile?.latitude ?: 45.4642,
+                            profile?.longitude ?: 9.1900
+                        ).getOrNull()
+                    }
+                } else null
+            }
+            val newsJob = async { if (allowExternalIntel) withTimeoutOrNull(1_200L) { liveIntel.fetchLiveNews().getOrNull().orEmpty() } ?: emptyList() else emptyList() }
+            val marketsJob = async { if (allowExternalIntel) withTimeoutOrNull(1_200L) { liveIntel.fetchLiveMarkets().getOrNull() } else null }
+
+            val weather = weatherJob.await()
+            val news = newsJob.await()
+            val markets = marketsJob.await()
 
             aiRepository.generateMorningBriefing(
                 profile = profile,
@@ -528,7 +620,25 @@ class AurelBackgroundService : Service() {
                     if (wakeWordEnabled && hasMicPermission()) scheduleDeferredWakeArm(delayMs = 900L)
                 }
             }.onFailure {
-                updateNotification("Impossibile generare il briefing in background.")
+                val localBriefing = aiRepository.buildLocalMorningBriefing(
+                    profile = profile,
+                    agendaItems = agenda,
+                    deviceEvents = deviceEvents,
+                    weather = weather,
+                    news = news,
+                    markets = markets,
+                    inboxItems = inboxItems
+                )
+                repository.saveBriefingRecord(
+                    userId = LOCAL_USER_ID,
+                    dateKey = localBriefing.dateKey,
+                    greeting = localBriefing.greeting,
+                    summaryText = localBriefing.spokenScript
+                )
+                updateNotification(localBriefing.greeting)
+                voiceEngine.speak(localBriefing.spokenScript) {
+                    if (wakeWordEnabled && hasMicPermission()) scheduleDeferredWakeArm(delayMs = 900L)
+                }
             }
         }
     }
@@ -646,12 +756,41 @@ class AurelBackgroundService : Service() {
                 )
                 return res.getOrNull()?.spokenDigestIt.orEmpty()
             }
+            ButlerActionType.ANALYZE_SOCIAL -> {
+                AurelAccessibilityService.instance?.captureActiveWindowIfSocial()
+                val targetRaw = reply.actionCategory?.takeIf { it.isNotBlank() } ?: title
+                val platform = SocialPlatform.fromRaw(targetRaw)
+                val snapshots = AurelAccessibilityService.getCapturedSocialSnapshots()
+                if (snapshots.isEmpty() && targetRaw.isNotBlank()) {
+                    return DeviceControlManager.openSocialPlatformApp(applicationContext, platform).feedbackIt
+                }
+                return ""
+            }
             else -> {
                 val deviceRes = DeviceControlManager.executeAction(applicationContext, reply)
                 return if (deviceRes.handled) deviceRes.feedbackIt else ""
             }
         }
         return ""
+    }
+
+    private fun needsLiveIntelForBgQuery(query: String): Boolean {
+        val q = query.lowercase()
+        return q.contains("meteo") ||
+            q.contains("tempo") ||
+            q.contains("piove") ||
+            q.contains("sole") ||
+            q.contains("temperatura") ||
+            q.contains("notizie") ||
+            q.contains("news") ||
+            q.contains("aggiorn") ||
+            q.contains("briefing") ||
+            q.contains("mercat") ||
+            q.contains("borsa") ||
+            q.contains("bitcoin") ||
+            q.contains("euro") ||
+            q.contains("azione") ||
+            q.contains("azioni")
     }
 
     private fun updateNotification(body: String) {

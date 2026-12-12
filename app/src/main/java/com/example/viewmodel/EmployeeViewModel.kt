@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.UnifiedAiEngine
 import com.example.background.AurelNotificationListenerService
+import com.example.control.AurelAccessibilityService
 import com.example.control.DeviceControlManager
 import com.example.data.ButlerRepository
 import com.example.data.EmployeeRepository
@@ -32,9 +33,11 @@ import com.example.model.MarkCompanyLead
 import com.example.model.MarkDealOffer
 import com.example.model.PendingApproval
 import com.example.model.ProactiveSuggestion
+import com.example.model.SocialGrowthAnalysis
 import com.example.model.SocialPlatform
 import com.example.model.SocialPost
 import com.example.model.SocialPostStatus
+import com.example.model.SocialScreenSnapshot
 import com.example.model.VideoMetadataInfo
 import com.example.model.VideoProject
 import com.example.model.VideoTargetFormat
@@ -101,6 +104,15 @@ class EmployeeViewModel(
 
     val inboxItemsState: StateFlow<StreamState<List<CapturedInboxItem>>> =
         repository.observeInboxItems(currentUserId).toStream("Errore posta e messaggi")
+
+    val socialSnapshots: StateFlow<List<SocialScreenSnapshot>> =
+        AurelAccessibilityService.socialSnapshotsFlow
+
+    private val _socialAnalysis = MutableStateFlow<SocialGrowthAnalysis?>(null)
+    val socialAnalysis: StateFlow<SocialGrowthAnalysis?> = _socialAnalysis.asStateFlow()
+
+    private val _isAnalyzingSocial = MutableStateFlow(false)
+    val isAnalyzingSocial: StateFlow<Boolean> = _isAnalyzingSocial.asStateFlow()
 
     private val _isRunningAutonomous = MutableStateFlow(false)
     val isRunningAutonomous: StateFlow<Boolean> = _isRunningAutonomous.asStateFlow()
@@ -464,6 +476,64 @@ class EmployeeViewModel(
     fun deleteSocialPost(postId: String) {
         viewModelScope.launch {
             repository.deleteSocialPost(currentUserId, postId)
+        }
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        DeviceControlManager.openAccessibilitySettings(context)
+    }
+
+    fun openSocialApp(context: Context, platform: SocialPlatform) {
+        val res = DeviceControlManager.openSocialPlatformApp(context, platform)
+        _employeeBanner.value = res.feedbackIt
+    }
+
+    fun refreshActiveSocialScreen() {
+        val snap = AurelAccessibilityService.instance?.captureActiveWindowIfSocial()
+        if (snap != null) {
+            _employeeBanner.value = "Schermata ${snap.platformLabel} acquisita."
+        } else {
+            _employeeBanner.value = "Nessuna app social attiva ora: apra Instagram, TikTok, Facebook o LinkedIn con Accessibilità attiva."
+        }
+    }
+
+    fun analyzeSocialAccountSituation(
+        platformFilter: SocialPlatform? = null,
+        contextSummary: String
+    ) {
+        viewModelScope.launch {
+            _isAnalyzingSocial.value = true
+            try {
+                AurelAccessibilityService.instance?.captureActiveWindowIfSocial()
+                val snapshots = AurelAccessibilityService.getCapturedSocialSnapshots()
+                val allInbox = (inboxItemsState.value as? StreamState.Success)?.data.orEmpty()
+                val socialInbox = allInbox.filter { AurelAccessibilityService.isSocialPackage(it.packageName) }
+                val posts = (socialPostsState.value as? StreamState.Success)?.data.orEmpty()
+
+                val res = engine.analyzeSocialSituation(
+                    platformFilter = platformFilter,
+                    socialSnapshots = snapshots,
+                    socialInboxItems = socialInbox,
+                    socialPosts = posts,
+                    unifiedContext = contextSummary
+                )
+                res.onSuccess { analysis ->
+                    _socialAnalysis.value = analysis
+                    repository.logAudit(
+                        userId = currentUserId,
+                        actor = "AURIEL",
+                        actionName = "Analisi Social (${analysis.platformLabel})",
+                        detail = "Punteggio ${analysis.healthScore}/100 • ${analysis.actionableImprovements.size} miglioramenti",
+                        reversible = true
+                    )
+                    _employeeBanner.value = "Analisi ${analysis.platformLabel} completata (${analysis.healthScore}/100)."
+                }.onFailure { err ->
+                    _employeeBanner.value = err.localizedMessage
+                        ?: "Apri una app social con Accessibilità attiva per acquisire i dati reali."
+                }
+            } finally {
+                _isAnalyzingSocial.value = false
+            }
         }
     }
 

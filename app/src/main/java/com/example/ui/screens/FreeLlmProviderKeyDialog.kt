@@ -57,19 +57,19 @@ fun AddOrEditProviderKeyDialog(
     onSaveAndTest: (presetId: String, name: String, baseUrl: String, apiKey: String, modelId: String) -> Unit
 ) {
     val quickPresets = remember {
-        listOf("gemini_openai", "groq", "openrouter", "cerebras", "mistral", "deepseek", "github", "custom")
+        listOf("mistral", "groq", "cerebras", "gemini_openai", "openrouter", "deepseek", "github", "custom")
             .mapNotNull { FreeLlmProviderCatalog.findById(it) }
     }
     var selectedPresetId by remember(editingProvider) {
-        mutableStateOf(editingProvider?.presetId ?: "gemini_openai")
+        mutableStateOf(editingProvider?.presetId ?: "mistral")
     }
     var providerName by remember(editingProvider) {
-        mutableStateOf(editingProvider?.name ?: "Gemini (AI Studio)")
+        mutableStateOf(editingProvider?.name ?: "Mistral AI")
     }
     var baseUrl by remember(editingProvider) {
         mutableStateOf(
             editingProvider?.baseUrl
-                ?: FreeLlmProviderCatalog.findById("gemini_openai")?.baseUrl.orEmpty()
+                ?: FreeLlmProviderCatalog.findById("mistral")?.baseUrl.orEmpty()
         )
     }
     var apiKey by remember(editingProvider) {
@@ -78,7 +78,7 @@ fun AddOrEditProviderKeyDialog(
     var modelId by remember(editingProvider) {
         mutableStateOf(
             editingProvider?.modelId
-                ?: FreeLlmProviderCatalog.findById("gemini_openai")?.defaultModel.orEmpty()
+                ?: FreeLlmProviderCatalog.findById("mistral")?.defaultModel.orEmpty()
         )
     }
     var showKey by remember { mutableStateOf(false) }
@@ -148,7 +148,7 @@ fun AddOrEditProviderKeyDialog(
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key (es. AIza..., gsk_..., sk-or-...)") },
+                    label = { Text("API Key (es. chiave Mistral, gsk_..., AIza...)") },
                     singleLine = true,
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {

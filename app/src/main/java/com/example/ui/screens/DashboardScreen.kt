@@ -104,8 +104,10 @@ import com.example.model.FolderOrganizationSummary
 import com.example.model.GeneratedStudioArtifact
 import com.example.model.PendingApproval
 import com.example.model.ProactiveSuggestion
+import com.example.model.SocialGrowthAnalysis
 import com.example.model.SocialPlatform
 import com.example.model.SocialPost
+import com.example.model.SocialScreenSnapshot
 import com.example.model.VideoMetadataInfo
 import com.example.model.VideoProject
 import com.example.model.VideoTargetFormat
@@ -195,6 +197,13 @@ fun DashboardScreen(
     onCreateDocument: (String) -> Unit = {},
     onOpenOrShareArtifact: (String, String, String) -> Unit = { _, _, _ -> },
     onRunAutopilotNow: () -> Unit = {},
+    socialSnapshots: List<SocialScreenSnapshot> = emptyList(),
+    socialAnalysis: SocialGrowthAnalysis? = null,
+    isAnalyzingSocial: Boolean = false,
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenSocialApp: (SocialPlatform) -> Unit = {},
+    onRefreshActiveSocialScreen: () -> Unit = {},
+    onAnalyzeSocialSituation: (SocialPlatform?) -> Unit = {},
     mediaConsentGranted: Boolean = true,
     onRequirePrivacyConsent: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -464,6 +473,14 @@ fun DashboardScreen(
                             isProcessingVideo = isProcessingVideo,
                             videoProjects = videoProjects,
                             socialPosts = socialPosts,
+                            accessibilityActive = capabilities.accessibilityActive,
+                            socialSnapshots = socialSnapshots,
+                            socialAnalysis = socialAnalysis,
+                            isAnalyzingSocial = isAnalyzingSocial,
+                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                            onOpenSocialApp = onOpenSocialApp,
+                            onRefreshActiveSocialScreen = onRefreshActiveSocialScreen,
+                            onAnalyzeSocialSituation = onAnalyzeSocialSituation,
                             onPickVideoUri = onPickVideoUri,
                             onAnalyzeVideo = onAnalyzeVideo,
                             onExportTrimmedMp4 = onExportTrimmedMp4,

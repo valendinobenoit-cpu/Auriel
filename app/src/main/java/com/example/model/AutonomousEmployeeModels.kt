@@ -104,13 +104,18 @@ enum class VideoTargetFormat(val labelIt: String, val ratioLabel: String) {
 enum class SocialPlatform(val labelIt: String) {
     INSTAGRAM("Instagram"),
     TIKTOK("TikTok"),
+    FACEBOOK("Facebook"),
     YOUTUBE_SHORTS("YouTube Shorts"),
     LINKEDIN("LinkedIn"),
-    X("X / Twitter");
+    X("X / Twitter"),
+    THREADS("Threads");
 
     companion object {
         fun fromRaw(raw: String?): SocialPlatform =
-            entries.firstOrNull { it.name == raw } ?: INSTAGRAM
+            entries.firstOrNull {
+                it.name.equals(raw?.trim(), ignoreCase = true) ||
+                    it.labelIt.equals(raw?.trim(), ignoreCase = true)
+            } ?: INSTAGRAM
     }
 }
 
@@ -314,4 +319,24 @@ data class GeneratedStudioArtifact(
     val pdfPath: String? = null,
     val textPath: String? = null,
     val previewSummary: String = ""
+)
+
+data class SocialScreenSnapshot(
+    val packageName: String,
+    val platformLabel: String,
+    val summaryText: String,
+    val extractedLines: List<String> = emptyList(),
+    val detectedMetricsHint: String = "",
+    val capturedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+data class SocialGrowthAnalysis(
+    val platformLabel: String = "Social Media",
+    val healthScore: Int = 0,
+    val situationSummary: String = "",
+    val strengths: List<String> = emptyList(),
+    val weaknesses: List<String> = emptyList(),
+    val actionableImprovements: List<String> = emptyList(),
+    val nextContentIdea: String = "",
+    val analyzedAtEpochMs: Long = System.currentTimeMillis()
 )

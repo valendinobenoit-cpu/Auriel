@@ -4,8 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -37,8 +42,11 @@ import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 private const val TAG = "AurelVoiceEngine"
 
@@ -107,6 +115,10 @@ class AurelVoiceEngine(
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitFailed = false
+    private var pendingAndroidTtsUtterance: Pair<String, VoiceToneStyle>? = null
+    private var pendingTtsWatchdogJob: Job? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var cachedItalianVoice: Voice? = null
     private var cachedVoiceGender: VoiceGender? = null
     private var cachedVoiceOnline: Boolean? = null
@@ -124,11 +136,20 @@ class AurelVoiceEngine(
     private var wakePausedByCoordinator = false
     private var wakeWordText = "aurel"
     private var consecutiveWakeErrors = 0
+    private var foregroundBusyRetries = 0
+    @Volatile
     private var isSelfRecognizerActive = false
+    @Volatile
+    private var isSelfVadActive = false
     private var externalRecordingBusy = false
     private var micSessionGen = 0
     private var pendingRestartRunnable: Runnable? = null
     private var audioRecordingCallback: AudioManager.AudioRecordingCallback? = null
+    private var wakeVadJob: Job? = null
+    private val wakeEarconsMuted = AtomicBoolean(false)
+    private var mutedStreamPreviousStates: Map<Int, Boolean> = emptyMap()
+    private var earconRestoreRunnable: Runnable? = null
+    private var lastListenFastEndpoint = false
 
     private var suppressSilenceErrors = false
     private var onFinalTranscript: ((String) -> Unit)? = null
@@ -166,9 +187,21 @@ class AurelVoiceEngine(
     private fun initTts() {
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale.forLanguageTag("it-IT"))
-                ttsReady = res != TextToSpeech.LANG_MISSING_DATA &&
-                    res != TextToSpeech.LANG_NOT_SUPPORTED
+                ttsInitFailed = false
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                var res = tts?.setLanguage(Locale.forLanguageTag("it-IT"))
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    res = tts?.setLanguage(Locale.ITALIAN)
+                }
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    res = tts?.setLanguage(Locale.getDefault())
+                }
+                ttsReady = res != null && res != TextToSpeech.ERROR
                 refreshCachedVoice(force = true)
                 applyVoiceProfile(currentGender)
                 // Warm up the TTS binder silently so the very first spoken reply launches immediately
@@ -184,6 +217,7 @@ class AurelVoiceEngine(
                         if (utteranceId == warmupUtteranceId) return
                         if (utteranceId == null || utteranceId == finalUtteranceId) {
                             stopTtsOrganicPulse()
+                            abandonAssistantAudioFocus()
                             _isSpeaking.value = false
                             _audioLevel.value = 0f
                             mainHandler.post {
@@ -202,6 +236,7 @@ class AurelVoiceEngine(
                         if (utteranceId == warmupUtteranceId) return
                         if (utteranceId == null || utteranceId == finalUtteranceId) {
                             stopTtsOrganicPulse()
+                            abandonAssistantAudioFocus()
                             _isSpeaking.value = false
                             _audioLevel.value = 0f
                             mainHandler.post {
@@ -215,8 +250,36 @@ class AurelVoiceEngine(
                         }
                     }
                 })
+                pendingTtsWatchdogJob?.cancel()
+                pendingTtsWatchdogJob = null
+                val pending = pendingAndroidTtsUtterance
+                pendingAndroidTtsUtterance = null
+                if (pending != null && ttsReady) {
+                    mainHandler.post {
+                        speakWithAndroidTts(pending.first, pending.second)
+                    }
+                }
             } else {
                 Log.e(TAG, "TextToSpeech init failed with status $status")
+                ttsInitFailed = true
+                pendingTtsWatchdogJob?.cancel()
+                pendingTtsWatchdogJob = null
+                val hadPending = pendingAndroidTtsUtterance != null
+                pendingAndroidTtsUtterance = null
+                if (hadPending) {
+                    stopTtsOrganicPulse()
+                    abandonAssistantAudioFocus()
+                    _isSpeaking.value = false
+                    _audioLevel.value = 0f
+                    mainHandler.post {
+                        val cb = onSpeechFinishedCallback
+                        onSpeechFinishedCallback = null
+                        if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                            AurelMicCoordinator.onForegroundMicReleased()
+                        }
+                        cb?.invoke()
+                    }
+                }
             }
         }
     }
@@ -432,8 +495,67 @@ class AurelVoiceEngine(
         speakWithAndroidTts(clean, toneStyle)
     }
 
+    private fun requestAssistantAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setWillPauseWhenDucked(false)
+                    .build()
+                    .also { audioFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        }
+    }
+
+    private fun abandonAssistantAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
+    }
+
     private fun speakWithAndroidTts(clean: String, toneStyle: VoiceToneStyle) {
         if (!ttsReady) {
+            if (!ttsInitFailed && tts != null) {
+                pendingAndroidTtsUtterance = clean to toneStyle
+                _isSpeaking.value = true
+                startTtsOrganicPulse()
+                pendingTtsWatchdogJob?.cancel()
+                pendingTtsWatchdogJob = engineScope.launch {
+                    delay(4500L)
+                    if (!ttsReady && pendingAndroidTtsUtterance != null) {
+                        pendingAndroidTtsUtterance = null
+                        stopTtsOrganicPulse()
+                        abandonAssistantAudioFocus()
+                        _isSpeaking.value = false
+                        _audioLevel.value = 0f
+                        val cb = onSpeechFinishedCallback
+                        onSpeechFinishedCallback = null
+                        if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                            AurelMicCoordinator.onForegroundMicReleased()
+                        }
+                        cb?.invoke()
+                    }
+                }
+                return
+            }
+            stopTtsOrganicPulse()
+            abandonAssistantAudioFocus()
             _isSpeaking.value = false
             _audioLevel.value = 0f
             val cb = onSpeechFinishedCallback
@@ -445,6 +567,7 @@ class AurelVoiceEngine(
             return
         }
 
+        requestAssistantAudioFocus()
         refreshCachedVoice(force = false)
         val segments = splitIntoNaturalSegments(clean)
         val params = Bundle().apply {
@@ -453,6 +576,7 @@ class AurelVoiceEngine(
         val lastId = UUID.randomUUID().toString()
         finalUtteranceId = lastId
 
+        var queuedAny = false
         segments.forEachIndexed { index, segment ->
             val isFirst = index == 0
             val isLast = index == segments.lastIndex
@@ -467,8 +591,11 @@ class AurelVoiceEngine(
 
             val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val uttId = if (isLast) lastId else UUID.randomUUID().toString()
-            tts?.speak(trimmed, queueMode, params, uttId)
-            if (!isLast) {
+            val speakStatus = tts?.speak(trimmed, queueMode, params, uttId) ?: TextToSpeech.ERROR
+            if (speakStatus == TextToSpeech.SUCCESS) {
+                queuedAny = true
+            }
+            if (!isLast && speakStatus == TextToSpeech.SUCCESS) {
                 val pauseDuration = when {
                     trimmed.endsWith("?") || trimmed.endsWith("!") || trimmed.endsWith(".") ->
                         toneStyle.pauseMs.coerceAtMost(240L)
@@ -477,15 +604,32 @@ class AurelVoiceEngine(
                 tts?.playSilentUtterance(pauseDuration, TextToSpeech.QUEUE_ADD, UUID.randomUUID().toString())
             }
         }
+
+        if (!queuedAny) {
+            stopTtsOrganicPulse()
+            abandonAssistantAudioFocus()
+            _isSpeaking.value = false
+            _audioLevel.value = 0f
+            val cb = onSpeechFinishedCallback
+            onSpeechFinishedCallback = null
+            if (!isBackgroundEngine && !_isListening.value && !wakeWordModeActive) {
+                AurelMicCoordinator.onForegroundMicReleased()
+            }
+            cb?.invoke()
+        }
     }
 
     fun interruptSpeech() {
         onSpeechFinishedCallback = null
         finalUtteranceId = null
+        pendingAndroidTtsUtterance = null
+        pendingTtsWatchdogJob?.cancel()
+        pendingTtsWatchdogJob = null
         activeElevenLabsJob?.cancel()
         activeElevenLabsJob = null
         elevenLabsClient.stopPlayback()
         stopTtsOrganicPulse()
+        abandonAssistantAudioFocus()
         if (_isSpeaking.value) {
             tts?.stop()
             _isSpeaking.value = false
@@ -508,6 +652,7 @@ class AurelVoiceEngine(
         startListening(
             suppressSilenceError = false,
             onNoSpeech = null,
+            fastEndpoint = false,
             onTranscript = onTranscript
         )
     }
@@ -515,14 +660,19 @@ class AurelVoiceEngine(
     fun startListening(
         suppressSilenceError: Boolean = false,
         onNoSpeech: (() -> Unit)? = null,
+        fastEndpoint: Boolean = false,
         onTranscript: (String) -> Unit
     ) {
         _voiceError.value = null
         interruptSpeech()
+        foregroundBusyRetries = 0
         wakeWordModeActive = false
         wakePausedByCoordinator = false
         _isWakeWordListening.value = false
+        lastListenFastEndpoint = fastEndpoint
+        stopSilentVadMonitor()
         cancelPendingWakeRestart()
+        restoreRecognitionEarcons()
         suppressSilenceErrors = suppressSilenceError
         onFinalTranscript = onTranscript
         onListeningNoSpeech = onNoSpeech
@@ -542,7 +692,11 @@ class AurelVoiceEngine(
             AurelMicCoordinator.onForegroundMicAcquired()
         }
         mainHandler.post {
-            startRecognizerInternal(isWakeLoop = false, forceFreshRecognizer = true)
+            startRecognizerInternal(
+                isWakeLoop = false,
+                forceFreshRecognizer = true,
+                fastEndpoint = fastEndpoint
+            )
         }
     }
 
@@ -586,16 +740,19 @@ class AurelVoiceEngine(
         consecutiveWakeErrors = 0
         _isWakeWordListening.value = true
         registerRecordingMonitorIfNeeded()
-        scheduleWakeRestart(delayMs = 250L, forceFreshRecognizer = speechRecognizer == null)
+        // Always-on stays 100% silent in idle using AudioRecord VAD gating; SpeechRecognizer starts only when speech begins.
+        startSilentVadMonitor(initialDelayMs = 200L)
     }
 
     fun pauseWakeWordTemporarily() {
         if (!wakeWordModeActive) return
         wakePausedByCoordinator = true
         _isWakeWordListening.value = false
+        stopSilentVadMonitor()
         mainHandler.post {
             cancelPendingWakeRestart()
             stopListeningInternal(destroyRecognizer = true)
+            restoreRecognitionEarcons()
         }
     }
 
@@ -605,17 +762,19 @@ class AurelVoiceEngine(
         if (_isListening.value || _isSpeaking.value || !hasRecordAudioPermission()) return
         wakePausedByCoordinator = false
         _isWakeWordListening.value = true
-        scheduleWakeRestart(delayMs = 850L, forceFreshRecognizer = true)
+        startSilentVadMonitor(initialDelayMs = 550L)
     }
 
     fun stopWakeWordListening() {
         wakeWordModeActive = false
         wakePausedByCoordinator = false
         _isWakeWordListening.value = false
+        stopSilentVadMonitor()
         unregisterRecordingMonitor()
         mainHandler.post {
             cancelPendingWakeRestart()
             stopListeningInternal(destroyRecognizer = true)
+            restoreRecognitionEarcons()
             if (!isBackgroundEngine && !_isListening.value && !_isSpeaking.value) {
                 AurelMicCoordinator.onForegroundMicReleased()
             }
@@ -628,10 +787,12 @@ class AurelVoiceEngine(
         _isWakeWordListening.value = false
         onListeningNoSpeech = null
         suppressSilenceErrors = false
+        stopSilentVadMonitor()
         unregisterRecordingMonitor()
         mainHandler.post {
             cancelPendingWakeRestart()
             stopListeningInternal(destroyRecognizer = true)
+            restoreRecognitionEarcons()
             if (!isBackgroundEngine && !_isSpeaking.value) {
                 AurelMicCoordinator.onForegroundMicReleased()
             }
@@ -655,7 +816,8 @@ class AurelVoiceEngine(
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val activeConfigs = runCatching { audioManager?.activeRecordingConfigurations.orEmpty() }.getOrDefault(emptyList())
-            if (!isSelfRecognizerActive && activeConfigs.isNotEmpty()) {
+            val selfActive = isSelfRecognizerActive || isSelfVadActive
+            if ((!selfActive && activeConfigs.isNotEmpty()) || activeConfigs.size > 1) {
                 return true
             }
         }
@@ -667,10 +829,11 @@ class AurelVoiceEngine(
         val am = audioManager ?: return
         val callback = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
-                val active = !configs.isNullOrEmpty()
-                if (!isSelfRecognizerActive && active) {
+                val count = configs?.size ?: 0
+                val selfActive = isSelfRecognizerActive || isSelfVadActive
+                if ((!selfActive && count > 0) || count > 1) {
                     externalRecordingBusy = true
-                } else if (!active) {
+                } else if (count == 0 || (selfActive && count <= 1)) {
                     externalRecordingBusy = false
                 }
             }
@@ -691,9 +854,206 @@ class AurelVoiceEngine(
         externalRecordingBusy = false
     }
 
+    private fun muteRecognitionEarconsTemporarily(durationMs: Long = 520L) {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        earconRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (wakeEarconsMuted.compareAndSet(false, true)) {
+            val streams = buildList {
+                add(AudioManager.STREAM_NOTIFICATION)
+                add(AudioManager.STREAM_SYSTEM)
+                if (!am.isMusicActive) {
+                    add(AudioManager.STREAM_MUSIC)
+                }
+            }
+            val prevMap = mutableMapOf<Int, Boolean>()
+            streams.forEach { stream ->
+                val wasMuted = runCatching { am.isStreamMute(stream) }.getOrDefault(false)
+                prevMap[stream] = wasMuted
+                if (!wasMuted) {
+                    runCatching { am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0) }
+                }
+            }
+            mutedStreamPreviousStates = prevMap
+        }
+        val restore = Runnable {
+            earconRestoreRunnable = null
+            restoreRecognitionEarcons()
+        }
+        earconRestoreRunnable = restore
+        mainHandler.postDelayed(restore, durationMs.coerceIn(250L, 1200L))
+    }
+
+    private fun restoreRecognitionEarcons() {
+        earconRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        earconRestoreRunnable = null
+        if (!wakeEarconsMuted.compareAndSet(true, false)) return
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            mutedStreamPreviousStates.forEach { (stream, wasMutedBefore) ->
+                if (!wasMutedBefore) {
+                    runCatching { am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0) }
+                }
+            }
+        }
+        mutedStreamPreviousStates = emptyMap()
+    }
+
     private fun cancelPendingWakeRestart() {
         pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingRestartRunnable = null
+    }
+
+    private fun stopSilentVadMonitor() {
+        wakeVadJob?.cancel()
+        wakeVadJob = null
+        isSelfVadActive = false
+    }
+
+    private fun startSilentVadMonitor(initialDelayMs: Long = 200L) {
+        stopSilentVadMonitor()
+        cancelPendingWakeRestart()
+        if (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value || _isListening.value) return
+        if (!hasRecordAudioPermission()) {
+            wakeWordModeActive = false
+            _isWakeWordListening.value = false
+            return
+        }
+
+        wakeVadJob = engineScope.launch(Dispatchers.IO) {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            val sampleRate = 16_000
+            val minBuf = runCatching {
+                AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+            }.getOrDefault(-1)
+
+            if (minBuf <= 0) {
+                if (isActive && wakeWordModeActive && !wakePausedByCoordinator) {
+                    mainHandler.post { scheduleWakeRestart(delayMs = 1500L, forceFreshRecognizer = true) }
+                }
+                return@launch
+            }
+
+            val bufferSize = max(minBuf, 4096)
+            var recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }.getOrNull()
+
+            if (recorder?.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { recorder?.release() }
+                recorder = runCatching {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize
+                    )
+                }.getOrNull()
+            }
+
+            if (recorder?.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { recorder?.release() }
+                // AudioRecord unavailable on this hardware/emulator; yield calmly to throttled wake check
+                if (isActive && wakeWordModeActive && !wakePausedByCoordinator) {
+                    mainHandler.post { scheduleWakeRestart(delayMs = 1800L, forceFreshRecognizer = true) }
+                }
+                return@launch
+            }
+
+            try {
+                isSelfVadActive = true
+                recorder.startRecording()
+                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    delay(1500L)
+                    if (isActive && wakeWordModeActive && !wakePausedByCoordinator) {
+                        mainHandler.post { startSilentVadMonitor(initialDelayMs = 400L) }
+                    }
+                    return@launch
+                }
+
+                val chunk = ShortArray(512)
+                var noiseFloorRms = 140f
+                var warmupFrames = 0
+                var consecutiveVoiceFrames = 0
+
+                while (isActive && wakeWordModeActive && !wakePausedByCoordinator && !_isSpeaking.value && !_isListening.value) {
+                    if (isBackgroundEngine && AurelMicCoordinator.isForegroundBusy()) {
+                        delay(300L)
+                        continue
+                    }
+                    if (isAudioSubsystemBusyForWakeLoop()) {
+                        delay(1500L)
+                        continue
+                    }
+                    val read = runCatching { recorder.read(chunk, 0, chunk.size) }.getOrDefault(-1)
+                    if (read <= 0) {
+                        delay(40L)
+                        continue
+                    }
+                    val rms = computePcm16Rms(chunk, read)
+                    if (warmupFrames < 10) {
+                        noiseFloorRms = if (warmupFrames == 0) {
+                            rms.coerceAtLeast(80f)
+                        } else {
+                            (noiseFloorRms * 0.80f + rms * 0.20f).coerceIn(60f, 1200f)
+                        }
+                        warmupFrames++
+                        continue
+                    }
+
+                    if (isVoiceTriggerFrame(rms, noiseFloorRms)) {
+                        consecutiveVoiceFrames++
+                        if (consecutiveVoiceFrames >= 3) {
+                            break
+                        }
+                    } else {
+                        consecutiveVoiceFrames = (consecutiveVoiceFrames - 1).coerceAtLeast(0)
+                        noiseFloorRms = (noiseFloorRms * 0.92f + rms * 0.08f).coerceIn(60f, 1200f)
+                    }
+                }
+
+                val triggeredByVoice = isActive &&
+                    wakeWordModeActive &&
+                    !wakePausedByCoordinator &&
+                    !_isSpeaking.value &&
+                    !_isListening.value &&
+                    consecutiveVoiceFrames >= 3
+
+                // Always tear down AudioRecord BEFORE starting SpeechRecognizer so the mic is free
+                isSelfVadActive = false
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+                recorder = null
+
+                if (triggeredByVoice) {
+                    mainHandler.post {
+                        if (wakeWordModeActive && !wakePausedByCoordinator && !_isSpeaking.value && !_isListening.value) {
+                            muteRecognitionEarconsTemporarily(550L)
+                            startRecognizerInternal(isWakeLoop = true, forceFreshRecognizer = false)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Silent VAD loop error", e)
+            } finally {
+                isSelfVadActive = false
+                runCatching { recorder?.stop() }
+                runCatching { recorder?.release() }
+            }
+        }
     }
 
     private fun scheduleWakeRestart(delayMs: Long, forceFreshRecognizer: Boolean) {
@@ -713,10 +1073,15 @@ class AurelVoiceEngine(
             }
             if (isAudioSubsystemBusyForWakeLoop()) {
                 // Mic in use by a phone call or external app (e.g. WhatsApp/Camera): yield gracefully!
-                scheduleWakeRestart(delayMs = 4500L, forceFreshRecognizer = true)
+                startSilentVadMonitor(initialDelayMs = 3500L)
                 return@Runnable
             }
-            startRecognizerInternal(isWakeLoop = true, forceFreshRecognizer = forceFreshRecognizer)
+            if (forceFreshRecognizer) {
+                startSilentVadMonitor(initialDelayMs = 150L)
+            } else {
+                muteRecognitionEarconsTemporarily(520L)
+                startRecognizerInternal(isWakeLoop = true, forceFreshRecognizer = false)
+            }
         }
         pendingRestartRunnable = runnable
         mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(180L))
@@ -739,7 +1104,11 @@ class AurelVoiceEngine(
         }
     }
 
-    private fun startRecognizerInternal(isWakeLoop: Boolean, forceFreshRecognizer: Boolean) {
+    private fun startRecognizerInternal(
+        isWakeLoop: Boolean,
+        forceFreshRecognizer: Boolean,
+        fastEndpoint: Boolean = lastListenFastEndpoint
+    ) {
         if (!hasRecordAudioPermission()) {
             _voiceError.value = "Permesso microfono necessario."
             wakeWordModeActive = false
@@ -754,8 +1123,8 @@ class AurelVoiceEngine(
             mainHandler.postDelayed({
                 if (micSessionGen != expectedGen) return@postDelayed
                 if (isWakeLoop && (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value)) return@postDelayed
-                startRecognizerInternal(isWakeLoop = isWakeLoop, forceFreshRecognizer = false)
-            }, 220L)
+                startRecognizerInternal(isWakeLoop = isWakeLoop, forceFreshRecognizer = false, fastEndpoint = fastEndpoint)
+            }, 180L)
             return
         }
 
@@ -767,7 +1136,7 @@ class AurelVoiceEngine(
             _voiceError.value = "Impossibile avviare il microfono: ${e.localizedMessage}"
             if (isWakeLoop && wakeWordModeActive) {
                 consecutiveWakeErrors++
-                scheduleWakeRestart(delayMs = 4000L, forceFreshRecognizer = true)
+                startSilentVadMonitor(initialDelayMs = 3500L)
             }
             return
         }
@@ -785,25 +1154,32 @@ class AurelVoiceEngine(
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (isWakeLoop) 5 else 1)
             if (isWakeLoop) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+            } else if (fastEndpoint) {
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
             } else {
-                // Snappy (~0.5s feel) natural endpoint detection without clipping conversational pauses
+                // Snappy natural endpoint detection without clipping conversational pauses
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
             }
         }
 
         isSelfRecognizerActive = true
+        if (isWakeLoop) {
+            muteRecognitionEarconsTemporarily(550L)
+        }
         try {
             recognizer.startListening(intent)
         } catch (e: Exception) {
             isSelfRecognizerActive = false
             Log.w(TAG, "SpeechRecognizer startListening failed", e)
             stopListeningInternal(destroyRecognizer = true)
+            restoreRecognitionEarcons()
             if (isWakeLoop && wakeWordModeActive && !wakePausedByCoordinator) {
                 consecutiveWakeErrors++
-                scheduleWakeRestart(delayMs = 3500L, forceFreshRecognizer = true)
+                startSilentVadMonitor(initialDelayMs = 3500L)
             } else if (!isWakeLoop) {
                 _voiceError.value = "Microfono occupato da un'altra app. Riprovi tra un attimo."
                 if (!isBackgroundEngine) AurelMicCoordinator.onForegroundMicReleased()
@@ -815,6 +1191,7 @@ class AurelVoiceEngine(
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (!isWakeLoop) {
+                    foregroundBusyRetries = 0
                     _isListening.value = true
                     _partialTranscript.value = ""
                 } else {
@@ -846,7 +1223,11 @@ class AurelVoiceEngine(
                 _audioLevel.value = 0f
 
                 if (isWakeLoop) {
-                    if (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value) return
+                    if (!wakeWordModeActive || wakePausedByCoordinator || _isSpeaking.value) {
+                        stopListeningInternal(destroyRecognizer = true)
+                        restoreRecognitionEarcons()
+                        return
+                    }
                     when (error) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
@@ -854,30 +1235,49 @@ class AurelVoiceEngine(
                             wakeWordModeActive = false
                             _isWakeWordListening.value = false
                             stopListeningInternal(destroyRecognizer = true)
+                            restoreRecognitionEarcons()
                             onWakeAutoPausedCallback?.invoke("Permesso microfono o lingua it-IT non disponibile.")
                         }
                         SpeechRecognizer.ERROR_NO_MATCH,
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                             consecutiveWakeErrors = 0
-                            // Calm interval (1100ms) prevents CPU/audio lockups & endless chimes
-                            scheduleWakeRestart(delayMs = 1100L, forceFreshRecognizer = false)
+                            muteRecognitionEarconsTemporarily(320L)
+                            stopListeningInternal(destroyRecognizer = true)
+                            // Return immediately to 100%-silent AudioRecord VAD (zero recognizer chime loop)
+                            startSilentVadMonitor(initialDelayMs = 260L)
                         }
                         else -> {
-                            // Hard/busy error: tear down recognizer cleanly & back off exponentially
+                            // Hard/busy error: tear down recognizer cleanly & return to silent VAD with calm backoff
+                            muteRecognitionEarconsTemporarily(320L)
                             stopListeningInternal(destroyRecognizer = true)
                             consecutiveWakeErrors++
                             if (consecutiveWakeErrors >= 5) {
                                 wakeWordModeActive = false
                                 _isWakeWordListening.value = false
+                                restoreRecognitionEarcons()
                                 onWakeAutoPausedCallback?.invoke("Microfono occupato o servizio vocale in pausa per proteggere il telefono.")
                             } else {
-                                val backoffMs = (2_500L shl (consecutiveWakeErrors - 1)).coerceAtMost(20_000L)
-                                scheduleWakeRestart(delayMs = backoffMs, forceFreshRecognizer = true)
+                                val backoffMs = (2_000L shl (consecutiveWakeErrors - 1)).coerceAtMost(15_000L)
+                                startSilentVadMonitor(initialDelayMs = backoffMs)
                             }
                         }
                     }
                 } else {
                     stopListeningInternal(destroyRecognizer = true)
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && foregroundBusyRetries < 2) {
+                        foregroundBusyRetries++
+                        val retryGen = micSessionGen
+                        mainHandler.postDelayed({
+                            if (micSessionGen == retryGen && !wakeWordModeActive && !_isSpeaking.value) {
+                                startRecognizerInternal(
+                                    isWakeLoop = false,
+                                    forceFreshRecognizer = true,
+                                    fastEndpoint = lastListenFastEndpoint
+                                )
+                            }
+                        }, 380L)
+                        return
+                    }
                     if (!isBackgroundEngine && !_isSpeaking.value) {
                         AurelMicCoordinator.onForegroundMicReleased()
                     }
@@ -915,6 +1315,7 @@ class AurelVoiceEngine(
                 _isListening.value = false
                 _audioLevel.value = 0f
                 consecutiveWakeErrors = 0
+                foregroundBusyRetries = 0
 
                 val matches = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -926,10 +1327,14 @@ class AurelVoiceEngine(
                     if (wakeMatch != null) {
                         wakeWordModeActive = false
                         _isWakeWordListening.value = false
+                        stopSilentVadMonitor()
                         stopListeningInternal(destroyRecognizer = true)
+                        restoreRecognitionEarcons()
                         onWakeWordCommandHeard?.invoke(wakeMatch.inlineCommand)
                     } else if (wakeWordModeActive && !wakePausedByCoordinator && !_isSpeaking.value) {
-                        scheduleWakeRestart(delayMs = 950L, forceFreshRecognizer = false)
+                        muteRecognitionEarconsTemporarily(320L)
+                        stopListeningInternal(destroyRecognizer = true)
+                        startSilentVadMonitor(initialDelayMs = 260L)
                     }
                 } else {
                     _partialTranscript.value = text
@@ -965,8 +1370,10 @@ class AurelVoiceEngine(
     }
 
     fun release() {
+        stopSilentVadMonitor()
         unregisterRecordingMonitor()
         cancelPendingWakeRestart()
+        restoreRecognitionEarcons()
         interruptSpeech()
         stopListening()
         AurelMicCoordinator.unregister(this, isBackgroundEngine)
@@ -977,6 +1384,20 @@ class AurelVoiceEngine(
     }
 
     companion object {
+        fun computePcm16Rms(samples: ShortArray, readCount: Int): Float {
+            val count = readCount.coerceAtMost(samples.size)
+            if (count <= 0) return 0f
+            var sumSq = 0.0
+            for (i in 0 until count) {
+                val s = samples[i].toDouble()
+                sumSq += s * s
+            }
+            return sqrt(sumSq / count).toFloat()
+        }
+
+        fun isVoiceTriggerFrame(rms: Float, noiseFloorRms: Float): Boolean =
+            rms >= max(noiseFloorRms * 2.6f, 650f)
+
         fun prepareTextForNaturalSpeech(raw: String): String {
             var text = raw.trim()
             if (text.isEmpty()) return ""

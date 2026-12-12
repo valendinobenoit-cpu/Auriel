@@ -180,6 +180,7 @@ class ButlerViewModel(
     var onStartAutonomousGoal: ((String) -> Unit)? = null
     var onProactiveCheckRequested: (() -> Unit)? = null
     var onCreateSocialDraftRequested: ((String, String) -> Unit)? = null
+    var onAnalyzeSocialRequested: ((String?) -> Unit)? = null
     var onReadInboxRequested: (() -> Unit)? = null
     var onReplyInboxRequested: ((target: String, message: String, channelHint: String?) -> Unit)? = null
     var onOrganizeFolderRequested: (() -> Unit)? = null
@@ -231,8 +232,7 @@ class ButlerViewModel(
         viewModelScope.launch {
             val res = repository.ensureDefaultsInitialized(currentUserId, userDisplayName)
             if (res.isFailure) {
-                _statusBanner.value = res.exceptionOrNull()?.localizedMessage
-                    ?: "Errore inizializzazione profilo."
+                android.util.Log.w("ButlerViewModel", "Default initialization warning", res.exceptionOrNull())
             }
             val bgConfig = prefsStore.backgroundControlConfig.first()
             val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -705,9 +705,32 @@ class ButlerViewModel(
                         }
                     }
                 }
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Errore momentaneo nella risposta AI. Riprova tra un istante."
-                _statusBanner.value = msg
+            }.onFailure {
+                val localFallback = aiRepository.buildOfflineFallbackReply(
+                    userMessage = clean,
+                    profile = prof,
+                    agendaItems = agenda,
+                    deviceEvents = _deviceEvents.value,
+                    weather = _weather.value,
+                    news = _news.value,
+                    markets = _markets.value,
+                    inboxItems = employeeContextSnapshot.recentInbox
+                )
+                repository.appendConversationMessage(
+                    userId = currentUserId,
+                    role = "AUREL",
+                    text = localFallback.spokenReply
+                )
+                if (speakReply) {
+                    voiceEngine.speak(localFallback.spokenReply, localFallback.voiceToneStyle) {
+                        val currentProf = (profileState.value as? StreamState.Success)?.data
+                        if (currentProf?.continuousListening != false) {
+                            startFollowUpVoiceCapture()
+                        } else if (currentProf.wakeWordEnabled) {
+                            armWakeWordIfEnabled(currentProf.wakeWord)
+                        }
+                    }
+                }
             }
         }
     }
@@ -847,6 +870,9 @@ class ButlerViewModel(
                     val topic = title.ifBlank { reply.actionNotes ?: "Aggiornamento attività" }
                     onCreateSocialDraftRequested?.invoke(reply.actionCategory ?: "INSTAGRAM", topic)
                 }
+                ButlerActionType.ANALYZE_SOCIAL -> {
+                    onAnalyzeSocialRequested?.invoke(reply.actionCategory ?: title.ifBlank { null })
+                }
                 ButlerActionType.READ_INBOX -> {
                     onReadInboxRequested?.invoke()
                 }
@@ -926,9 +952,35 @@ class ButlerViewModel(
                         _isAlarmActive.value = false
                     }
                 }
-            }.onFailure { err ->
-                _statusBanner.value = err.localizedMessage ?: "Impossibile generare il briefing."
-                _isAlarmActive.value = false
+            }.onFailure {
+                val localBriefing = aiRepository.buildLocalMorningBriefing(
+                    profile = prof,
+                    agendaItems = agenda,
+                    deviceEvents = _deviceEvents.value,
+                    weather = _weather.value,
+                    news = _news.value,
+                    markets = _markets.value,
+                    inboxItems = employeeContextSnapshot.recentInbox
+                )
+                _morningBriefing.value = localBriefing
+                _visualStage.value = ButlerVisualStage(
+                    cardType = VisualCardType.BRIEFING,
+                    title = "Briefing del ${localBriefing.dateKey}",
+                    subtitle = localBriefing.greeting
+                )
+                repository.saveBriefingRecord(
+                    userId = currentUserId,
+                    dateKey = localBriefing.dateKey,
+                    greeting = localBriefing.greeting,
+                    summaryText = localBriefing.spokenScript
+                )
+                if (speakAloud) {
+                    voiceEngine.speak(localBriefing.spokenScript) {
+                        _isAlarmActive.value = false
+                    }
+                } else {
+                    _isAlarmActive.value = false
+                }
             }
         }
     }

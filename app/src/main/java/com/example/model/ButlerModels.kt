@@ -315,7 +315,8 @@ enum class ButlerActionType {
     RUN_AUTOPILOT,
     START_AUTONOMOUS_GOAL,
     PROACTIVE_CHECK,
-    CREATE_SOCIAL_DRAFT
+    CREATE_SOCIAL_DRAFT,
+    ANALYZE_SOCIAL
 }
 
 data class ButlerAiReply(

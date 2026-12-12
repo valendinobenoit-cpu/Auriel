@@ -8,8 +8,15 @@ import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.model.SocialScreenSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "AurelAccessibility"
+private const val SOCIAL_CAPTURE_THROTTLE_MS = 1_500L
 
 class AurelAccessibilityService : AccessibilityService() {
 
@@ -20,7 +27,43 @@ class AurelAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Screen context is captured on demand when the user issues a device or screen command.
+        val pkg = event?.packageName?.toString()?.trim().orEmpty()
+        if (pkg.isEmpty() || pkg !in SOCIAL_PACKAGES) return
+        val now = System.currentTimeMillis()
+        val lastCaptured = lastSocialCaptureMs[pkg] ?: 0L
+        if (now - lastCaptured < SOCIAL_CAPTURE_THROTTLE_MS) return
+        lastSocialCaptureMs[pkg] = now
+        captureSocialPackageWindow(pkg, now)
+    }
+
+    fun captureActiveWindowIfSocial(): SocialScreenSnapshot? {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val pkg = root.packageName?.toString()?.trim().orEmpty()
+        if (pkg !in SOCIAL_PACKAGES) return null
+        val now = System.currentTimeMillis()
+        lastSocialCaptureMs[pkg] = now
+        return captureFromRoot(pkg, root, now)
+    }
+
+    private fun captureSocialPackageWindow(pkg: String, nowMs: Long) {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
+        val rootPkg = root.packageName?.toString()?.trim().orEmpty()
+        val effectivePkg = if (rootPkg in SOCIAL_PACKAGES) rootPkg else pkg
+        captureFromRoot(effectivePkg, root, nowMs)
+    }
+
+    private fun captureFromRoot(
+        pkg: String,
+        root: AccessibilityNodeInfo,
+        nowMs: Long
+    ): SocialScreenSnapshot? {
+        val collected = LinkedHashSet<String>()
+        collectReadableText(root, collected, 0, maxItems = 75)
+        if (collected.isEmpty()) return null
+        val snapshot = buildSocialSnapshotFromLines(pkg, collected.toList(), nowMs)
+        socialSnapshotsMap[pkg] = snapshot
+        emitSnapshotsSorted()
+        return snapshot
     }
 
     override fun onInterrupt() {
@@ -175,25 +218,106 @@ class AurelAccessibilityService : AccessibilityService() {
     private fun collectReadableText(
         node: AccessibilityNodeInfo?,
         out: MutableSet<String>,
-        depth: Int
+        depth: Int,
+        maxItems: Int = 45
     ) {
-        if (node == null || depth > 14 || out.size >= 45) return
+        if (node == null || depth > 15 || out.size >= maxItems) return
         if (node.isVisibleToUser) {
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
-            if (t.isNotEmpty() && t.length <= 160) out.add(t)
-            else if (d.isNotEmpty() && d.length <= 120) out.add(d)
+            if (t.isNotEmpty() && t.length <= 220) out.add(t)
+            else if (d.isNotEmpty() && d.length <= 160) out.add(d)
         }
         for (i in 0 until node.childCount) {
-            collectReadableText(node.getChild(i), out, depth + 1)
+            collectReadableText(node.getChild(i), out, depth + 1, maxItems)
         }
     }
 
     companion object {
+        val SOCIAL_PACKAGES: Map<String, String> = mapOf(
+            "com.instagram.android" to "Instagram",
+            "com.instagram.barcelona" to "Threads",
+            "com.zhiliaoapp.musically" to "TikTok",
+            "com.ss.android.ugc.trill" to "TikTok",
+            "com.facebook.katana" to "Facebook",
+            "com.facebook.lite" to "Facebook",
+            "com.linkedin.android" to "LinkedIn",
+            "com.twitter.android" to "X / Twitter",
+            "com.google.android.youtube" to "YouTube"
+        )
+
+        private val METRIC_KEYWORDS = listOf(
+            "follower", "seguaci", "seguiti", "following", "post", "reel", "video",
+            "visualizz", "views", "like", "mi piace", "comment", "condivis", "share",
+            "copertura", "reach", "interazion", "engagement", "iscritti", "subscriber",
+            "impression", "visite", "profilo", "collegamenti", "connessioni"
+        )
+
+        private val COMPACT_METRIC_REGEX = Regex("\\b\\d+[.,]?\\d*\\s*[KkMm]\\b")
+
+        private val lastSocialCaptureMs = ConcurrentHashMap<String, Long>()
+        private val socialSnapshotsMap = ConcurrentHashMap<String, SocialScreenSnapshot>()
+
+        private val _socialSnapshotsFlow = MutableStateFlow<List<SocialScreenSnapshot>>(emptyList())
+        val socialSnapshotsFlow: StateFlow<List<SocialScreenSnapshot>> = _socialSnapshotsFlow.asStateFlow()
+
         @Volatile
         var instance: AurelAccessibilityService? = null
             private set
 
         fun isConnected(): Boolean = instance != null
+
+        fun getCapturedSocialSnapshots(): List<SocialScreenSnapshot> =
+            socialSnapshotsMap.values.sortedByDescending { it.capturedAtEpochMs }
+
+        fun recordSocialSnapshot(snapshot: SocialScreenSnapshot) {
+            socialSnapshotsMap[snapshot.packageName] = snapshot
+            emitSnapshotsSorted()
+        }
+
+        fun clearSocialSnapshots() {
+            socialSnapshotsMap.clear()
+            lastSocialCaptureMs.clear()
+            _socialSnapshotsFlow.value = emptyList()
+        }
+
+        private fun emitSnapshotsSorted() {
+            _socialSnapshotsFlow.value = getCapturedSocialSnapshots()
+        }
+
+        fun isSocialPackage(packageName: String): Boolean =
+            packageName.trim() in SOCIAL_PACKAGES
+
+        fun extractSocialMetricsHint(lines: List<String>): String {
+            val matched = lines.filter { line ->
+                val lower = line.lowercase(Locale.ITALIAN)
+                val hasKeyword = METRIC_KEYWORDS.any { kw -> kw in lower }
+                val hasCompactMetric = COMPACT_METRIC_REGEX.containsMatchIn(line)
+                val hasPercent = "%" in line && line.any { it.isDigit() }
+                (hasKeyword && line.any { it.isDigit() }) || hasCompactMetric || hasPercent
+            }.distinct().take(6)
+            return matched.joinToString(" • ").take(260)
+        }
+
+        fun buildSocialSnapshotFromLines(
+            packageName: String,
+            lines: List<String>,
+            capturedAtEpochMs: Long = System.currentTimeMillis()
+        ): SocialScreenSnapshot {
+            val cleanLines = lines.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+            val platformLabel = SOCIAL_PACKAGES[packageName]
+                ?: packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            val metricsHint = extractSocialMetricsHint(cleanLines)
+            val summary = cleanLines.joinToString(" • ").take(2200)
+            return SocialScreenSnapshot(
+                packageName = packageName,
+                platformLabel = platformLabel,
+                summaryText = summary,
+                extractedLines = cleanLines,
+                detectedMetricsHint = metricsHint,
+                capturedAtEpochMs = capturedAtEpochMs
+            )
+        }
     }
 }
+

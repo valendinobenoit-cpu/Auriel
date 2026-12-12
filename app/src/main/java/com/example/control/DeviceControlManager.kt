@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.model.ButlerActionType
 import com.example.model.ButlerAiReply
+import com.example.model.SocialPlatform
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -165,7 +166,8 @@ object DeviceControlManager {
             ButlerActionType.RUN_AUTOPILOT,
             ButlerActionType.START_AUTONOMOUS_GOAL,
             ButlerActionType.PROACTIVE_CHECK,
-            ButlerActionType.CREATE_SOCIAL_DRAFT -> DeviceActionResult(
+            ButlerActionType.CREATE_SOCIAL_DRAFT,
+            ButlerActionType.ANALYZE_SOCIAL -> DeviceActionResult(
                 handled = false,
                 succeeded = true,
                 feedbackIt = ""
@@ -579,6 +581,42 @@ object DeviceControlManager {
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun openAccessibilitySettings(context: Context): Boolean =
+        openActivitySafe(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+
+    fun openSocialPlatformApp(context: Context, platform: SocialPlatform): DeviceActionResult {
+        val packages = when (platform) {
+            SocialPlatform.INSTAGRAM -> listOf("com.instagram.android")
+            SocialPlatform.TIKTOK -> listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+            SocialPlatform.FACEBOOK -> listOf("com.facebook.katana", "com.facebook.lite")
+            SocialPlatform.YOUTUBE_SHORTS -> listOf("com.google.android.youtube")
+            SocialPlatform.LINKEDIN -> listOf("com.linkedin.android")
+            SocialPlatform.X -> listOf("com.twitter.android")
+            SocialPlatform.THREADS -> listOf("com.instagram.barcelona")
+        }
+        val pm = context.packageManager
+        for (pkg in packages) {
+            val launch = pm.getLaunchIntentForPackage(pkg)
+            if (launch != null && openActivitySafe(context, launch)) {
+                return DeviceActionResult(true, true, "Apro ${platform.labelIt}. Naviga sul profilo o sugli Insights: Aurel legge automaticamente i dati.")
+            }
+        }
+        val fallbackUrl = when (platform) {
+            SocialPlatform.INSTAGRAM -> "https://www.instagram.com/"
+            SocialPlatform.TIKTOK -> "https://www.tiktok.com/"
+            SocialPlatform.FACEBOOK -> "https://www.facebook.com/"
+            SocialPlatform.YOUTUBE_SHORTS -> "https://studio.youtube.com/"
+            SocialPlatform.LINKEDIN -> "https://www.linkedin.com/"
+            SocialPlatform.X -> "https://x.com/"
+            SocialPlatform.THREADS -> "https://www.threads.net/"
+        }
+        return if (openActivitySafe(context, Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)))) {
+            DeviceActionResult(true, true, "Apro ${platform.labelIt} nel browser.")
+        } else {
+            DeviceActionResult(true, false, "Impossibile aprire ${platform.labelIt}.")
         }
     }
 

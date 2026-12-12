@@ -303,6 +303,9 @@ private fun MainButlerShell(
     val selectedVideoMeta by employeeViewModel.selectedVideoMeta.collectAsStateWithLifecycle()
     val lastFolderSummary by employeeViewModel.lastFolderSummary.collectAsStateWithLifecycle()
     val generatedArtifacts by employeeViewModel.generatedArtifacts.collectAsStateWithLifecycle()
+    val socialSnapshots by employeeViewModel.socialSnapshots.collectAsStateWithLifecycle()
+    val socialAnalysis by employeeViewModel.socialAnalysis.collectAsStateWithLifecycle()
+    val isAnalyzingSocial by employeeViewModel.isAnalyzingSocial.collectAsStateWithLifecycle()
     val employeeBanner by employeeViewModel.employeeBanner.collectAsStateWithLifecycle()
     val bgControlConfig by sharedPrefsStore.backgroundControlConfig.collectAsStateWithLifecycle(
         initialValue = BackgroundControlConfig()
@@ -404,18 +407,6 @@ private fun MainButlerShell(
         }
     }
 
-    val streamError = listOf(
-        profileState, memoriesState, agendaState, alarmsState,
-        markLeadsState, markDealsState, markCampaignsState,
-        empTasksState, empApprovalsState, empDocsState
-    ).filterIsInstance<StreamState.Error>().firstOrNull()?.message
-
-    LaunchedEffect(streamError) {
-        if (!streamError.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(streamError)
-        }
-    }
-
     BackHandler(enabled = selectedTab != AurelTab.CORE) {
         selectedTab = AurelTab.CORE
     }
@@ -491,6 +482,10 @@ private fun MainButlerShell(
                 videoProject = empVideos.firstOrNull(),
                 contextSummary = sharedEmployeeContextSummary
             )
+        }
+        viewModel.onAnalyzeSocialRequested = { platformRaw ->
+            val platformFilter = platformRaw?.takeIf { it.isNotBlank() }?.let { SocialPlatform.fromRaw(it) }
+            employeeViewModel.analyzeSocialAccountSituation(platformFilter, sharedEmployeeContextSummary)
         }
         viewModel.onReadInboxRequested = {
             employeeViewModel.markAllInboxRead()
@@ -805,6 +800,15 @@ private fun MainButlerShell(
                                         liveIntel = LiveIntelRepository(),
                                         prefsStore = sharedPrefsStore
                                     )
+                                },
+                                socialSnapshots = socialSnapshots,
+                                socialAnalysis = socialAnalysis,
+                                isAnalyzingSocial = isAnalyzingSocial,
+                                onOpenAccessibilitySettings = { employeeViewModel.openAccessibilitySettings(context) },
+                                onOpenSocialApp = { platform -> employeeViewModel.openSocialApp(context, platform) },
+                                onRefreshActiveSocialScreen = { employeeViewModel.refreshActiveSocialScreen() },
+                                onAnalyzeSocialSituation = { platform ->
+                                    employeeViewModel.analyzeSocialAccountSituation(platform, sharedEmployeeContextSummary)
                                 },
                                 mediaConsentGranted = mediaConsentGranted,
                                 onRequirePrivacyConsent = { forceShowConsentBanner = true }

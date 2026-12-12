@@ -664,7 +664,7 @@ class FreeLlmAndWakeWordTest {
 
     @Test
     fun `uninitialized firebase never exposes raw Default FirebaseApp is not initialized error`() = runTest {
-        val client = com.example.ai.FirebaseAiClient()
+        val client = com.example.ai.FirebaseAiClient(firebaseInitializedCheck = { false })
         val directRes = client.generateStructuredJson(
             systemPrompt = "Test",
             userPrompt = "Ciao"
@@ -676,7 +676,10 @@ class FreeLlmAndWakeWordTest {
             !msg.contains("Default FirebaseApp is not initialized") && msg.contains("google-services.json")
         )
 
-        val engine = com.example.ai.UnifiedAiEngine()
+        val engine = com.example.ai.UnifiedAiEngine(
+            firebaseAiClient = client,
+            firebaseAvailableOverride = { false }
+        )
         engine.updateConfig(FreeLlmConfig(engineMode = AiEngineMode.GEMINI_ONLY))
         val engineRes = engine.generateStructuredJson(
             systemPrompt = "Test",
@@ -760,7 +763,10 @@ class FreeLlmAndWakeWordTest {
             }
             .build()
 
-        val engine = UnifiedAiEngine(freeLlmClient = FreeLlmApiClient(http = mockHttp))
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseAvailableOverride = { false }
+        )
         assertEquals("Auto • FreeLLMAPI Anonimo (4 AI)", engine.telemetry.value.lastProviderLabel)
 
         val res = engine.generateStructuredJson(
@@ -1033,5 +1039,520 @@ class FreeLlmAndWakeWordTest {
         assertTrue("Expected recaptcha_site_key string resource in APK", resId != 0)
         val siteKey = context.getString(resId)
         assertTrue("Expected non-blank recaptcha_site_key", siteKey.isNotBlank())
+    }
+
+    @Test
+    fun `power assist intent detection recognizes power button and system assist triggers`() {
+        val powerIntent = android.content.Intent().putExtra(
+            com.example.background.AurelOverlayActivity.EXTRA_FROM_POWER_ASSIST,
+            true
+        )
+        assertTrue(com.example.background.AurelOverlayActivity.isPowerAssistIntent(powerIntent))
+        assertTrue(
+            com.example.background.AurelOverlayActivity.isPowerAssistIntent(
+                android.content.Intent(android.content.Intent.ACTION_ASSIST)
+            )
+        )
+        assertTrue(
+            com.example.background.AurelOverlayActivity.isPowerAssistIntent(
+                android.content.Intent(android.content.Intent.ACTION_VOICE_COMMAND)
+            )
+        )
+        assertTrue(
+            com.example.background.AurelOverlayActivity.isPowerAssistIntent(
+                android.content.Intent("android.speech.action.VOICE_COMMAND")
+            )
+        )
+        assertTrue(
+            !com.example.background.AurelOverlayActivity.isPowerAssistIntent(
+                android.content.Intent()
+            )
+        )
+        assertTrue(!com.example.background.AurelOverlayActivity.isPowerAssistIntent(null))
+    }
+
+    @Test
+    fun `butler ai repository enforces voice-only directive when voiceOnlyMode is true`() = runTest {
+        var capturedPrompt = ""
+        val engine = UnifiedAiEngine(
+            firebaseGeneratorOverride = { _, userPrompt, _, _ ->
+                capturedPrompt = userPrompt
+                Result.success(
+                    FirebaseAiJsonResult(
+                        jsonText = """{"spokenReply":"Sono le dieci e mezza.","actionType":"NONE"}""",
+                        modelUsed = "gemini-4-hydrogen",
+                        estimatedTokens = 16
+                    )
+                )
+            }
+        )
+        val repo = com.example.ai.ButlerAiRepository(engine)
+        val res = repo.askAurel(
+            userMessage = "Che ore sono?",
+            profile = null,
+            memories = emptyList(),
+            agendaItems = emptyList(),
+            deviceEvents = emptyList(),
+            recentMessages = emptyList(),
+            weather = null,
+            news = emptyList(),
+            markets = null,
+            voiceOnlyMode = true
+        )
+        assertTrue(res.isSuccess)
+        assertTrue(capturedPrompt.contains("MODALITÀ SOLO VOCE (TASTO SPEGNIMENTO)"))
+        assertEquals("Sono le dieci e mezza.", res.getOrThrow().spokenReply)
+    }
+
+    @Test
+    fun `mistral build-time api key promotes Mistral AI to #1 and routes ahead of Gemini`() = runTest {
+        val promoted = com.example.ai.FreeLlmProviderCatalog.defaultInAppProviders { presetId ->
+            if (presetId == "mistral") "mistral-live-secret-key" else ""
+        }
+        assertEquals("mistral", promoted.first().presetId)
+        assertTrue(promoted.first().enabled)
+        assertEquals("mistral-small-latest", promoted.first().modelId)
+
+        val hydratedFromExisting = com.example.ai.FreeLlmProviderCatalog.mergeWithBuildSecrets(
+            stored = listOf(
+                com.example.ai.FreeLlmProviderCatalog.defaultInAppProviders { "" }.first { it.presetId == "kilo" },
+                com.example.ai.FreeLlmProviderCatalog.defaultInAppProviders { "" }.first { it.presetId == "mistral" }
+            ),
+            keyProvider = { presetId -> if (presetId == "mistral") "mistral-secret-upgrade" else "" }
+        )
+        assertEquals("mistral", hydratedFromExisting.first().presetId)
+        assertEquals("mistral-secret-upgrade", hydratedFromExisting.first().apiKey)
+        assertTrue(hydratedFromExisting.first().enabled)
+
+        var seenAuthHeader: String? = null
+        var seenModel = ""
+        var firebaseCalled = false
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenAuthHeader = req.header("Authorization")
+                val reqBodyBuffer = okio.Buffer()
+                req.body?.writeTo(reqBodyBuffer)
+                seenModel = org.json.JSONObject(reqBodyBuffer.readUtf8()).optString("model")
+                val bodyJson = """
+                    {
+                      "model": "mistral-small-latest",
+                      "choices": [
+                        {"message": {"content": "{\"spokenReply\":\"Risposta lampo da Mistral AI.\",\"actionType\":\"NONE\"}"}}
+                      ],
+                      "usage": {"total_tokens": 14}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseGeneratorOverride = { _, _, _, _ ->
+                firebaseCalled = true
+                Result.success(FirebaseAiJsonResult("""{"spokenReply":"Gemini"}""", "gemini", 10))
+            }
+        )
+        engine.updateConfig(FreeLlmConfig(inAppProviders = promoted))
+        assertEquals("Auto • Mistral AI + Gemini", engine.telemetry.value.lastProviderLabel)
+
+        val res = engine.generateStructuredJson(
+            systemPrompt = "Sei Aurel",
+            userPrompt = "Dammi una risposta veloce",
+            maxOutputTokens = 1024
+        )
+        assertTrue("Expected Mistral fast response to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        assertTrue(!firebaseCalled)
+        assertEquals("Bearer mistral-live-secret-key", seenAuthHeader)
+        assertEquals("mistral-small-latest", seenModel)
+        assertTrue(engine.telemetry.value.lastProviderLabel.contains("Mistral AI"))
+    }
+
+    @Test
+    fun `staggered hedged failover switches to fast backup within seconds when primary hangs`() = runTest {
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url.contains("slow.example")) {
+                    repeat(80) {
+                        if (chain.call().isCanceled()) throw java.io.IOException("Canceled")
+                        Thread.sleep(50L)
+                    }
+                }
+                val bodyJson = """
+                    {
+                      "model": "fast-backup-model",
+                      "choices": [
+                        {"message": {"content": "{\"spokenReply\":\"Risposta immediata dal backup AI.\"}"}}
+                      ],
+                      "usage": {"total_tokens": 12}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseAvailableOverride = { false }
+        )
+        engine.updateConfig(
+            FreeLlmConfig(
+                engineMode = AiEngineMode.FREELMMAPI_ONLY,
+                inAppProviders = listOf(
+                    InAppFreeLlmProvider(
+                        id = "slow_primary",
+                        presetId = "kilo",
+                        name = "Slow Primary",
+                        baseUrl = "https://slow.example/v1",
+                        apiKey = "k1",
+                        modelId = "m1",
+                        enabled = true
+                    ),
+                    InAppFreeLlmProvider(
+                        id = "fast_backup",
+                        presetId = "cerebras",
+                        name = "Fast Backup",
+                        baseUrl = "https://fast.example/v1",
+                        apiKey = "k2",
+                        modelId = "m2",
+                        enabled = true
+                    )
+                )
+            )
+        )
+
+        val startMs = System.currentTimeMillis()
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            engine.generateStructuredJson(systemPrompt = "Test", userPrompt = "Ciao")
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Expected fast hedged backup to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        assertTrue(res.getOrThrow().contains("Risposta immediata dal backup AI."))
+        assertTrue("Expected hedged switch under 3200ms, took ${elapsedMs}ms", elapsedMs < 3200L)
+        assertEquals(1, engine.telemetry.value.totalRequests)
+        assertTrue(engine.telemetry.value.lastProviderLabel.contains("Fast Backup"))
+    }
+
+    @Test
+    fun `auto mode hedges to anonymous FreeLLMAPI when Gemini stalls beyond 1800ms`() = runTest {
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val bodyJson = """
+                    {
+                      "model": "kilo-auto/free",
+                      "choices": [
+                        {"message": {"content": "{\"spokenReply\":\"Risposta rapida hedge Kilo.\"}"}}
+                      ],
+                      "usage": {"total_tokens": 11}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseGeneratorOverride = { _, _, _, _ ->
+                kotlinx.coroutines.delay(4_500L)
+                Result.success(FirebaseAiJsonResult("""{"spokenReply":"Late Gemini"}""", "gemini", 10))
+            }
+        )
+
+        val startMs = System.currentTimeMillis()
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            engine.generateStructuredJson(systemPrompt = "Test", userPrompt = "Ciao")
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Expected AUTO hedge to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        assertTrue(res.getOrThrow().contains("Risposta rapida hedge Kilo."))
+        assertTrue("Expected AUTO hedge under 3400ms, took ${elapsedMs}ms", elapsedMs < 3400L)
+        assertEquals(1, engine.telemetry.value.totalRequests)
+    }
+
+    @Test
+    fun `offline fallback reply and local briefing provide error-free responses without network`() {
+        val repo = com.example.ai.ButlerAiRepository(UnifiedAiEngine(firebaseAvailableOverride = { false }))
+        val timeReply = repo.buildOfflineFallbackReply(
+            userMessage = "Che ore sono adesso?",
+            profile = null,
+            agendaItems = emptyList(),
+            deviceEvents = emptyList(),
+            weather = null,
+            news = emptyList(),
+            markets = null
+        )
+        assertTrue(timeReply.spokenReply.contains("Sono le "))
+
+        val generalReply = repo.buildOfflineFallbackReply(
+            userMessage = "Raccontami qualcosa",
+            profile = null,
+            agendaItems = emptyList(),
+            deviceEvents = emptyList(),
+            weather = null,
+            news = emptyList(),
+            markets = null
+        )
+        assertTrue(!generalReply.spokenReply.contains("Errore", ignoreCase = true))
+
+        val briefing = repo.buildLocalMorningBriefing(
+            profile = null,
+            agendaItems = emptyList(),
+            deviceEvents = emptyList(),
+            weather = null,
+            news = emptyList(),
+            markets = null
+        )
+        assertTrue(briefing.sections.isNotEmpty())
+        assertTrue(briefing.spokenScript.isNotBlank())
+    }
+
+    @Test
+    fun `social accessibility extraction and notification classification handle real social apps`() {
+        assertEquals(
+            com.example.model.InboxChannel.WORK_ALERT,
+            com.example.background.AurelNotificationListenerService.classifyPackageChannel(
+                "com.zhiliaoapp.musically",
+                "Nuovo commento al tuo video",
+                "@luca ha commentato: Fantastico!"
+            )
+        )
+        assertEquals(
+            com.example.model.InboxChannel.MESSAGE,
+            com.example.background.AurelNotificationListenerService.classifyPackageChannel(
+                "com.instagram.android",
+                "Direct Instagram",
+                "Marco ti ha inviato un messaggio diretto"
+            )
+        )
+        assertEquals(
+            com.example.model.InboxChannel.WORK_ALERT,
+            com.example.background.AurelNotificationListenerService.classifyPackageChannel(
+                "com.facebook.katana",
+                "Nuove reazioni",
+                "12 persone hanno reagito al tuo post"
+            )
+        )
+        assertEquals(
+            com.example.model.InboxChannel.WORK_ALERT,
+            com.example.background.AurelNotificationListenerService.classifyPackageChannel(
+                "com.linkedin.android",
+                "Visualizzazioni profilo",
+                "45 persone hanno visitato il tuo profilo"
+            )
+        )
+
+        val rawLines = listOf("@studio_aurel", "12.4K follower", "340 seguiti", "89 mi piace", "Reel strategia AI")
+        val metricsHint = com.example.control.AurelAccessibilityService.extractSocialMetricsHint(rawLines)
+        assertTrue(metricsHint.contains("12.4K follower"))
+        assertTrue(metricsHint.contains("340 seguiti"))
+
+        val snap = com.example.control.AurelAccessibilityService.buildSocialSnapshotFromLines(
+            packageName = "com.instagram.android",
+            lines = rawLines,
+            capturedAtEpochMs = 123456L
+        )
+        assertEquals("Instagram", snap.platformLabel)
+        assertTrue(snap.summaryText.contains("@studio_aurel"))
+        assertTrue(snap.detectedMetricsHint.contains("12.4K follower"))
+    }
+
+    @Test
+    fun `social analysis refuses to invent data when nothing was captured and analyzes real snapshot via AI`() = runTest {
+        com.example.control.AurelAccessibilityService.clearSocialSnapshots()
+
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val bodyJson = """
+                    {
+                      "model": "mistral-small-latest",
+                      "choices": [
+                        {"message": {"content": "{\"platformLabel\":\"Instagram\",\"healthScore\":78,\"situationSummary\":\"Profilo @studio_aurel con 12.4K follower e focus su Reels AI.\",\"strengths\":[\"Buona base follower\"],\"weaknesses\":[\"Call to action assente in bio\"],\"actionableImprovements\":[\"Aggiungere link CTA in bio\",\"Rispondere ai commenti entro 15 minuti\"],\"nextContentIdea\":\"Pubblicare 3 Reel settimanali con gancio entro 2 secondi.\"}"}}
+                      ],
+                      "usage": {"total_tokens": 42}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val ai = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseAvailableOverride = { false }
+        )
+        ai.updateConfig(
+            FreeLlmConfig(
+                engineMode = AiEngineMode.FREELMMAPI_ONLY,
+                inAppProviders = listOf(
+                    InAppFreeLlmProvider(
+                        id = "mistral",
+                        presetId = "mistral",
+                        name = "Mistral AI",
+                        baseUrl = "https://api.mistral.ai/v1",
+                        apiKey = "test-key",
+                        modelId = "mistral-small-latest",
+                        enabled = true
+                    )
+                )
+            )
+        )
+
+        val empEngine = com.example.employee.AutonomousEmployeeEngine(ai)
+        val emptyRes = empEngine.analyzeSocialSituation(
+            socialSnapshots = emptyList(),
+            socialInboxItems = emptyList(),
+            socialPosts = emptyList(),
+            unifiedContext = "Migliora il mio Instagram"
+        )
+        assertTrue("Expected empty real data refusal without fabrication", emptyRes.isFailure)
+
+        val realSnap = com.example.model.SocialScreenSnapshot(
+            packageName = "com.instagram.android",
+            platformLabel = "Instagram",
+            summaryText = "@studio_aurel • 12.4K follower • 340 seguiti",
+            extractedLines = listOf("@studio_aurel", "12.4K follower", "340 seguiti"),
+            detectedMetricsHint = "12.4K follower • 340 seguiti",
+            capturedAtEpochMs = System.currentTimeMillis()
+        )
+        val realRes = empEngine.analyzeSocialSituation(
+            socialSnapshots = listOf(realSnap),
+            socialInboxItems = emptyList(),
+            socialPosts = emptyList(),
+            unifiedContext = "Analizza e migliora il profilo"
+        )
+        assertTrue("Expected real social analysis success: ${realRes.exceptionOrNull()}", realRes.isSuccess)
+        assertEquals(78, realRes.getOrThrow().healthScore)
+        assertTrue(realRes.getOrThrow().actionableImprovements.isNotEmpty())
+    }
+
+    @Test
+    fun `silent wake word VAD helpers reject ambient silence and detect speech spikes`() {
+        val silence = ShortArray(512) { 40 }
+        val quietRms = com.example.voice.AurelVoiceEngine.computePcm16Rms(silence, silence.size)
+        assertTrue(quietRms < 100f)
+        assertTrue(!com.example.voice.AurelVoiceEngine.isVoiceTriggerFrame(quietRms, noiseFloorRms = 120f))
+
+        val speech = ShortArray(512) { idx -> if (idx % 2 == 0) 2400 else -2400 }
+        val speechRms = com.example.voice.AurelVoiceEngine.computePcm16Rms(speech, speech.size)
+        assertTrue(speechRms > 2000f)
+        assertTrue(com.example.voice.AurelVoiceEngine.isVoiceTriggerFrame(speechRms, noiseFloorRms = 150f))
+    }
+
+    @Test
+    fun `quick assistant instant local command resolves immediately without network and non-transient Gemini 403 triggers fast cooldown`() = runTest {
+        val repo = com.example.ai.ButlerAiRepository(UnifiedAiEngine(firebaseAvailableOverride = { false }))
+        val timeQuick = repo.tryResolveInstantLocalCommand("Che ore sono?", profile = null)
+        assertNotNull(timeQuick)
+        assertTrue(timeQuick!!.spokenReply.contains("Sono le "))
+
+        val torchQuick = repo.tryResolveInstantLocalCommand("Accendi la torcia", profile = null)
+        assertNotNull(torchQuick)
+        assertEquals(com.example.model.ButlerActionType.TORCH_ON, torchQuick!!.actionType)
+
+        var geminiCalls = 0
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val bodyJson = """
+                    {
+                      "model": "kilo-auto/free",
+                      "choices": [
+                        {"message": {"content": "{\"spokenReply\":\"Risposta rapida AI.\"}"}}
+                      ],
+                      "usage": {"total_tokens": 10}
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        with(okhttp3.ResponseBody.Companion) {
+                            with(okhttp3.MediaType.Companion) {
+                                bodyJson.toResponseBody("application/json".toMediaType())
+                            }
+                        }
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = UnifiedAiEngine(
+            freeLlmClient = FreeLlmApiClient(http = mockHttp),
+            firebaseGeneratorOverride = { _, _, _, _ ->
+                geminiCalls++
+                Result.failure(IllegalStateException("HTTP 403 AppCheck attestation failed"))
+            }
+        )
+
+        val first = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            engine.generateStructuredJson(systemPrompt = "Test", userPrompt = "Ciao 1", fastLane = true)
+        }
+        assertTrue(first.isSuccess)
+        assertEquals(1, geminiCalls)
+
+        val t0 = System.currentTimeMillis()
+        val second = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            engine.generateStructuredJson(systemPrompt = "Test", userPrompt = "Ciao 2", fastLane = true)
+        }
+        val secondElapsed = System.currentTimeMillis() - t0
+        assertTrue(second.isSuccess)
+        assertEquals(1, geminiCalls) // Skipped Gemini completely due to 5-min non-transient cooldown!
+        assertTrue("Expected instant cooldown bypass under 1500ms, took ${secondElapsed}ms", secondElapsed < 1500L)
     }
 }

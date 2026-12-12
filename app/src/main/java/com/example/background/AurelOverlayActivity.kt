@@ -26,13 +26,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,14 +50,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,6 +67,7 @@ import com.example.MainActivity
 import com.example.ai.ButlerAiRepository
 import com.example.ai.IntegrationsPreferencesStore
 import com.example.ai.UnifiedAiEngine
+import com.example.control.AurelAccessibilityService
 import com.example.control.DeviceControlManager
 import com.example.data.ButlerRepository
 import com.example.data.DeviceCalendarReader
@@ -74,10 +81,13 @@ import com.example.model.AgendaItemType
 import com.example.model.ButlerActionType
 import com.example.model.ButlerAiReply
 import com.example.model.ButlerCoreState
+import com.example.model.ButlerProfile
 import com.example.model.InboxChannel
 import com.example.model.MemoryCategory
 import com.example.model.PriorityLevel
+import com.example.model.SocialPlatform
 import com.example.model.VoiceGender
+import com.example.model.VoiceToneStyle
 import com.example.network.LiveIntelRepository
 import com.example.ui.components.AurelCoreOrb
 import com.example.ui.theme.AurelTheme
@@ -90,12 +100,12 @@ import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SurfaceElevated
 import com.example.voice.AurelVoiceEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
-
-import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val OVERLAY_USER_ID = "local_user"
 
@@ -103,6 +113,7 @@ class AurelOverlayActivity : ComponentActivity() {
 
     private lateinit var voiceEngine: AurelVoiceEngine
     private var assistTriggerNonce by mutableIntStateOf(0)
+    private var fromPowerAssistState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,6 +122,7 @@ class AurelOverlayActivity : ComponentActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
+        fromPowerAssistState = isPowerAssistIntent(intent)
         voiceEngine = AurelVoiceEngine(applicationContext)
         enableEdgeToEdge()
 
@@ -119,7 +131,7 @@ class AurelOverlayActivity : ComponentActivity() {
                 AurelFloatingAssistantSheet(
                     voiceEngine = voiceEngine,
                     assistTriggerNonce = assistTriggerNonce,
-                    fromPowerAssist = intent?.getBooleanExtra(EXTRA_FROM_POWER_ASSIST, false) == true,
+                    fromPowerAssist = fromPowerAssistState,
                     onOpenFullApp = {
                         startActivity(
                             Intent(this, MainActivity::class.java).apply {
@@ -138,7 +150,8 @@ class AurelOverlayActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         com.example.ai.configureAppCheck(this, intent)
-        if (intent.getBooleanExtra(EXTRA_FROM_POWER_ASSIST, false)) {
+        fromPowerAssistState = isPowerAssistIntent(intent)
+        if (fromPowerAssistState) {
             assistTriggerNonce++
         }
     }
@@ -150,11 +163,19 @@ class AurelOverlayActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_FROM_POWER_ASSIST = "extra_from_power_assist"
+
+        fun isPowerAssistIntent(intent: Intent?): Boolean {
+            if (intent == null) return false
+            if (intent.getBooleanExtra(EXTRA_FROM_POWER_ASSIST, false)) return true
+            return intent.action == Intent.ACTION_ASSIST ||
+                intent.action == Intent.ACTION_VOICE_COMMAND ||
+                intent.action == "android.speech.action.VOICE_COMMAND"
+        }
     }
 }
 
 @Composable
-private fun AurelFloatingAssistantSheet(
+internal fun AurelFloatingAssistantSheet(
     voiceEngine: AurelVoiceEngine,
     assistTriggerNonce: Int,
     fromPowerAssist: Boolean,
@@ -174,17 +195,28 @@ private fun AurelFloatingAssistantSheet(
     val aiRepository = remember { ButlerAiRepository(unifiedAi) }
     val aiTelemetry by unifiedAi.telemetry.collectAsStateWithLifecycle()
 
+    var cachedProfile by remember { mutableStateOf<ButlerProfile?>(null) }
+
     LaunchedEffect(prefsStore, unifiedAi) {
         unifiedAi.setOnAutoConfigured { cfg ->
             scope.launch { prefsStore.saveFreeLlmConfig(cfg) }
         }
         prefsStore.freeLlmConfig.collect { cfg ->
             unifiedAi.updateConfig(cfg)
+            scope.launch(Dispatchers.IO) { unifiedAi.warmupFastProviders() }
         }
     }
     LaunchedEffect(prefsStore, voiceEngine) {
         prefsStore.elevenLabsConfig.collect { cfg ->
             voiceEngine.setElevenLabsConfig(cfg)
+        }
+    }
+    LaunchedEffect(repository, voiceEngine) {
+        repository.observeProfile(OVERLAY_USER_ID).collect { prof ->
+            cachedProfile = prof
+            if (prof != null) {
+                voiceEngine.setVoiceGender(VoiceGender.fromRaw(prof.voiceGender))
+            }
         }
     }
 
@@ -197,14 +229,23 @@ private fun AurelFloatingAssistantSheet(
     var isThinking by remember { mutableStateOf(false) }
     var isExecuting by remember { mutableStateOf(false) }
     var textInput by remember { mutableStateOf("") }
-    var statusText by remember { mutableStateOf("La ascolto, signore. Mi dica pure cosa desidera.") }
+    var statusText by remember {
+        mutableStateOf(
+            if (fromPowerAssist) "Ti ascolto..." else "La ascolto, signore. Mi dica pure cosa desidera."
+        )
+    }
 
     var submitQueryRef: (String) -> Unit = {}
 
     fun startMic(suppressSilenceError: Boolean = false) {
         voiceEngine.startListening(
             suppressSilenceError = suppressSilenceError,
-            onNoSpeech = null
+            onNoSpeech = {
+                if (fromPowerAssist) {
+                    statusText = "Premi per parlare • Solo voce"
+                }
+            },
+            fastEndpoint = true
         ) { transcript ->
             if (transcript.isNotBlank()) submitQueryRef(transcript)
         }
@@ -214,25 +255,101 @@ private fun AurelFloatingAssistantSheet(
         val clean = query.trim()
         if (clean.isEmpty()) return
         scope.launch {
-            isThinking = true
-            unifiedAi.updateConfig(prefsStore.freeLlmConfig.first())
-            statusText = "Elaboro (${unifiedAi.telemetry.value.lastProviderLabel}): \"$clean\"..."
-            repository.ensureDefaultsInitialized(OVERLAY_USER_ID, null)
-            repository.appendConversationMessage(OVERLAY_USER_ID, "USER", clean)
+            val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
 
-            val profile = repository.observeProfile(OVERLAY_USER_ID).firstOrNull()
+            // Ultra-fast <5ms deterministic local command path (ora, data, torcia, DND, volume, apertura app)
+            val instantReply = aiRepository.tryResolveInstantLocalCommand(clean, cachedProfile)
+            if (instantReply != null) {
+                isExecuting = instantReply.actionType != ButlerActionType.NONE
+                val actionMsg = try {
+                    executeOverlayAction(
+                        context = context,
+                        repository = repository,
+                        employeeRepo = employeeRepo,
+                        markRepo = markRepo,
+                        liveIntel = liveIntel,
+                        prefsStore = prefsStore,
+                        unifiedAi = unifiedAi,
+                        reply = instantReply
+                    )
+                } finally {
+                    isExecuting = false
+                }
+                val finalInstant = if (actionMsg.isNotBlank() && !actionMsg.startsWith("App attiva")) {
+                    "${instantReply.spokenReply} $actionMsg".trim()
+                } else {
+                    instantReply.spokenReply.trim()
+                }
+                statusText = if (fromPowerAssist) "Risposta solo a voce..." else finalInstant
+                scope.launch(Dispatchers.IO) {
+                    repository.ensureDefaultsInitialized(OVERLAY_USER_ID, null)
+                    repository.appendConversationMessage(OVERLAY_USER_ID, "USER", clean)
+                    repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", finalInstant)
+                }
+                voiceEngine.speak(finalInstant, instantReply.voiceToneStyle) {
+                    if (fromPowerAssist) {
+                        statusText = "Premi per parlare • Solo voce"
+                    }
+                    if (micGranted && (cachedProfile?.continuousListening != false)) {
+                        startMic(suppressSilenceError = true)
+                    }
+                }
+                return@launch
+            }
+
+            isThinking = true
+            statusText = if (fromPowerAssist) {
+                "Sto pensando..."
+            } else {
+                "Elaboro (${unifiedAi.telemetry.value.lastProviderLabel}): \"$clean\"..."
+            }
+
+            // Persist user message asynchronously without delaying AI inference
+            scope.launch(Dispatchers.IO) {
+                repository.ensureDefaultsInitialized(OVERLAY_USER_ID, null)
+                repository.appendConversationMessage(OVERLAY_USER_ID, "USER", clean)
+            }
+
+            val profileJob = async(Dispatchers.IO) { cachedProfile ?: repository.observeProfile(OVERLAY_USER_ID).firstOrNull() }
+            val memoriesJob = async(Dispatchers.IO) { repository.observeMemories(OVERLAY_USER_ID).firstOrNull().orEmpty() }
+            val agendaJob = async(Dispatchers.IO) { repository.observeAgendaItems(OVERLAY_USER_ID).firstOrNull().orEmpty() }
+            val historyJob = async(Dispatchers.IO) { repository.observeConversations(OVERLAY_USER_ID).firstOrNull().orEmpty() }
+            val inboxJob = async(Dispatchers.IO) { employeeRepo.observeInboxItems(OVERLAY_USER_ID).firstOrNull().orEmpty() }
+            val eventsJob = async(Dispatchers.IO) { DeviceCalendarReader.readUpcomingEvents(context) }
+            val intelConsentJob = async(Dispatchers.IO) {
+                needsLiveIntelForOverlayQuery(clean) && prefsStore.privacyConsentConfig.first().externalServicesConsent
+            }
+
+            val profile = profileJob.await()
             if (profile != null) {
+                cachedProfile = profile
                 voiceEngine.setVoiceGender(VoiceGender.fromRaw(profile.voiceGender))
             }
-            val memories = repository.observeMemories(OVERLAY_USER_ID).firstOrNull().orEmpty()
-            val agenda = repository.observeAgendaItems(OVERLAY_USER_ID).firstOrNull().orEmpty()
-            val history = repository.observeConversations(OVERLAY_USER_ID).firstOrNull().orEmpty()
-            val inboxItems = employeeRepo.observeInboxItems(OVERLAY_USER_ID).firstOrNull().orEmpty()
-            val events = DeviceCalendarReader.readUpcomingEvents(context)
+            val memories = memoriesJob.await()
+            val agenda = agendaJob.await()
+            val history = historyJob.await()
+            val inboxItems = inboxJob.await()
+            val events = eventsJob.await()
+            val fetchLiveIntel = intelConsentJob.await()
 
-            val wJob = async { liveIntel.fetchWeather(profile?.cityName ?: "Milano", profile?.latitude ?: 45.4642, profile?.longitude ?: 9.19).getOrNull() }
-            val nJob = async { liveIntel.fetchLiveNews().getOrNull().orEmpty() }
-            val mJob = async { liveIntel.fetchLiveMarkets().getOrNull() }
+            val wJob = async(Dispatchers.IO) {
+                if (fetchLiveIntel) {
+                    withTimeoutOrNull(650L) {
+                        liveIntel.fetchWeather(profile?.cityName ?: "Milano", profile?.latitude ?: 45.4642, profile?.longitude ?: 9.19).getOrNull()
+                    }
+                } else null
+            }
+            val nJob = async(Dispatchers.IO) {
+                if (fetchLiveIntel) withTimeoutOrNull(650L) { liveIntel.fetchLiveNews().getOrNull().orEmpty() } ?: emptyList() else emptyList()
+            }
+            val mJob = async(Dispatchers.IO) {
+                if (fetchLiveIntel) withTimeoutOrNull(650L) { liveIntel.fetchLiveMarkets().getOrNull() } else null
+            }
+
+            val weatherSnap = wJob.await()
+            val newsSnap = nJob.await()
+            val marketsSnap = mJob.await()
 
             val res = aiRepository.askAurel(
                 userMessage = clean,
@@ -241,10 +358,12 @@ private fun AurelFloatingAssistantSheet(
                 agendaItems = agenda,
                 deviceEvents = events,
                 recentMessages = history,
-                weather = wJob.await(),
-                news = nJob.await(),
-                markets = mJob.await(),
-                inboxItems = inboxItems
+                weather = weatherSnap,
+                news = newsSnap,
+                markets = marketsSnap,
+                inboxItems = inboxItems,
+                voiceOnlyMode = fromPowerAssist,
+                fastQuickMode = true
             )
             isThinking = false
 
@@ -266,22 +385,43 @@ private fun AurelFloatingAssistantSheet(
                 } finally {
                     isExecuting = false
                 }
-                val finalReply = if (actionMsg.isNotBlank() && !actionMsg.startsWith("App attiva")) {
+                val rawReply = if (actionMsg.isNotBlank() && !actionMsg.startsWith("App attiva")) {
                     "${reply.spokenReply} $actionMsg".trim()
                 } else {
-                    reply.spokenReply
+                    reply.spokenReply.trim()
                 }
-                statusText = finalReply
+                val finalReply = rawReply.ifBlank { "Fatto. Sono qui se ha bisogno di altro." }
+                statusText = if (fromPowerAssist) "Risposta solo a voce..." else finalReply
                 repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", finalReply)
-                val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
                 voiceEngine.speak(finalReply, reply.voiceToneStyle) {
+                    if (fromPowerAssist) {
+                        statusText = "Premi per parlare • Solo voce"
+                    }
                     if (micGranted && (profile?.continuousListening != false)) {
                         startMic(suppressSilenceError = true)
                     }
                 }
-            }.onFailure { err ->
-                statusText = err.localizedMessage ?: "Errore comunicazione con AUREL."
+            }.onFailure {
+                val localFallback = aiRepository.buildOfflineFallbackReply(
+                    userMessage = clean,
+                    profile = profile,
+                    agendaItems = agenda,
+                    deviceEvents = events,
+                    weather = weatherSnap,
+                    news = newsSnap,
+                    markets = marketsSnap,
+                    inboxItems = inboxItems
+                )
+                statusText = if (fromPowerAssist) "Risposta vocale in corso..." else localFallback.spokenReply
+                repository.appendConversationMessage(OVERLAY_USER_ID, "AUREL", localFallback.spokenReply)
+                voiceEngine.speak(localFallback.spokenReply, localFallback.voiceToneStyle) {
+                    if (fromPowerAssist) {
+                        statusText = "Premi per parlare • Solo voce"
+                    }
+                    if (micGranted && (profile?.continuousListening != false)) {
+                        startMic(suppressSilenceError = true)
+                    }
+                }
             }
         }
     }
@@ -292,11 +432,23 @@ private fun AurelFloatingAssistantSheet(
         if (granted) startMic()
     }
 
-    LaunchedEffect(assistTriggerNonce) {
+    LaunchedEffect(assistTriggerNonce, fromPowerAssist) {
+        if (fromPowerAssist) {
+            statusText = "Ti ascolto..."
+        }
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) startMic()
         else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    LaunchedEffect(voiceError, fromPowerAssist) {
+        val err = voiceError
+        if (fromPowerAssist && !err.isNullOrBlank() && err.contains("compreso", ignoreCase = true)) {
+            voiceEngine.speak("Non ho sentito bene, puoi ripetere?", VoiceToneStyle.EMPATHETIC) {
+                statusText = "Premi per parlare • Solo voce"
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -309,6 +461,19 @@ private fun AurelFloatingAssistantSheet(
         isSpeaking -> ButlerCoreState.SPEAKING
         isListening -> ButlerCoreState.LISTENING
         else -> ButlerCoreState.IDLE
+    }
+
+    val displayStatus = if (fromPowerAssist) {
+        when {
+            isExecuting -> "Eseguo il comando..."
+            isThinking -> "Sto pensando..."
+            isSpeaking -> "Risposta solo a voce..."
+            isListening && partialTranscript.isNotBlank() -> "«$partialTranscript»"
+            isListening -> "Ti ascolto..."
+            else -> "Premi per parlare • Risposte solo a voce"
+        }
+    } else {
+        if (isListening && partialTranscript.isNotBlank()) "«$partialTranscript»" else statusText
     }
 
     Box(
@@ -348,12 +513,12 @@ private fun AurelFloatingAssistantSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (fromPowerAssist) "AUREL • Assistente Rapido" else "AUREL • Controllo Rapido",
+                            text = if (fromPowerAssist) "AUREL • Solo Voce" else "AUREL • Controllo Rapido",
                             style = MaterialTheme.typography.titleMedium,
                             color = IceBlue
                         )
                         Text(
-                            text = aiTelemetry.lastProviderLabel,
+                            text = if (fromPowerAssist) "Tasto Spegnimento • Risposte solo a voce" else aiTelemetry.lastProviderLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = BrushedSilver
                         )
@@ -373,7 +538,7 @@ private fun AurelFloatingAssistantSheet(
                 AurelCoreOrb(
                     coreState = coreState,
                     audioLevel = audioLevel,
-                    orbSize = 112.dp,
+                    orbSize = if (fromPowerAssist) 136.dp else 112.dp,
                     onClick = {
                         if (isSpeaking) voiceEngine.interruptSpeech()
                         else startMic()
@@ -382,54 +547,99 @@ private fun AurelFloatingAssistantSheet(
                 Spacer(Modifier.height(10.dp))
 
                 Text(
-                    text = if (isListening && partialTranscript.isNotBlank()) "«$partialTranscript»" else statusText,
+                    text = displayStatus,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (isListening) CyanGlow else PureWhite
+                    color = if (isListening || isSpeaking) CyanGlow else PureWhite,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag(if (fromPowerAssist) "power_assist_voice_status" else "overlay_status_text")
                 )
 
-                if (voiceError != null) {
+                if (!fromPowerAssist && voiceError != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(voiceError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = CoralAlert)
                 }
 
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = textInput,
-                        onValueChange = { textInput = it },
-                        placeholder = { Text("Scriva un comando o domanda...") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledIconButton(
+                Spacer(Modifier.height(14.dp))
+                if (fromPowerAssist) {
+                    Button(
                         onClick = {
-                            if (textInput.isNotBlank()) {
-                                submitQuery(textInput)
-                                textInput = ""
-                            } else if (isSpeaking) {
-                                voiceEngine.interruptSpeech()
-                            } else {
-                                startMic()
+                            when {
+                                isSpeaking -> voiceEngine.interruptSpeech()
+                                isListening -> voiceEngine.stopListening()
+                                !isThinking && !isExecuting -> startMic()
                             }
                         },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (isSpeaking) CoralAlert else IceBlue,
+                        enabled = !isThinking && !isExecuting,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = when {
+                                isSpeaking -> CoralAlert
+                                isListening -> CyanGlow
+                                else -> IceBlue
+                            },
                             contentColor = ObsidianBlack
                         ),
-                        modifier = Modifier.size(50.dp)
+                        modifier = Modifier
+                            .height(52.dp)
+                            .testTag("power_assist_voice_button")
                     ) {
                         Icon(
                             imageVector = when {
-                                textInput.isNotBlank() -> Icons.AutoMirrored.Outlined.Send
                                 isSpeaking -> Icons.Filled.Stop
+                                isListening -> Icons.Filled.GraphicEq
                                 else -> Icons.Filled.Mic
                             },
-                            contentDescription = "Invia o ascolta"
+                            contentDescription = "Controllo vocale solo voce"
                         )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                isSpeaking -> "Interrompi voce"
+                                isListening -> "Sto ascoltando..."
+                                isThinking || isExecuting -> "Elaboro risposta vocale..."
+                                else -> "Parla ora"
+                            }
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = textInput,
+                            onValueChange = { textInput = it },
+                            placeholder = { Text("Scriva un comando o domanda...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledIconButton(
+                            onClick = {
+                                if (textInput.isNotBlank()) {
+                                    submitQuery(textInput)
+                                    textInput = ""
+                                } else if (isSpeaking) {
+                                    voiceEngine.interruptSpeech()
+                                } else {
+                                    startMic()
+                                }
+                            },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (isSpeaking) CoralAlert else IceBlue,
+                                contentColor = ObsidianBlack
+                            ),
+                            modifier = Modifier.size(50.dp)
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    textInput.isNotBlank() -> Icons.AutoMirrored.Outlined.Send
+                                    isSpeaking -> Icons.Filled.Stop
+                                    else -> Icons.Filled.Mic
+                                },
+                                contentDescription = "Invia o ascolta"
+                            )
+                        }
                     }
                 }
             }
@@ -524,10 +734,42 @@ private suspend fun executeOverlayAction(
                 forceFolderOrganization = true
             ).getOrNull()?.spokenDigestIt.orEmpty()
         }
+        ButlerActionType.ANALYZE_SOCIAL -> {
+            AurelAccessibilityService.instance?.captureActiveWindowIfSocial()
+            val targetRaw = reply.actionCategory?.takeIf { it.isNotBlank() } ?: title
+            val platform = SocialPlatform.fromRaw(targetRaw)
+            val snapshots = AurelAccessibilityService.getCapturedSocialSnapshots()
+            if (snapshots.isEmpty() && targetRaw.isNotBlank()) {
+                return DeviceControlManager.openSocialPlatformApp(context, platform).feedbackIt
+            }
+            if (!AurelAccessibilityService.isConnected()) {
+                return "Attivi l'Accessibilità AUREL per leggere e analizzare i suoi social in tempo reale."
+            }
+            return ""
+        }
         else -> {
             val res = DeviceControlManager.executeAction(context, reply)
             return if (res.handled) res.feedbackIt else ""
         }
     }
     return ""
+}
+
+private fun needsLiveIntelForOverlayQuery(query: String): Boolean {
+    val q = query.lowercase()
+    return q.contains("meteo") ||
+        q.contains("tempo") ||
+        q.contains("piove") ||
+        q.contains("sole") ||
+        q.contains("temperatura") ||
+        q.contains("notizie") ||
+        q.contains("news") ||
+        q.contains("aggiorn") ||
+        q.contains("briefing") ||
+        q.contains("mercat") ||
+        q.contains("borsa") ||
+        q.contains("bitcoin") ||
+        q.contains("euro") ||
+        q.contains("azione") ||
+        q.contains("azioni")
 }

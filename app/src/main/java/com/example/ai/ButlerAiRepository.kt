@@ -55,10 +55,128 @@ class ButlerAiRepository(
         - Analisi e riordino file ("analizza e riordina i file", "sistema la mia cartella"): imposta `actionType = "ORGANIZE_FOLDER"`.
         - Presentazioni PowerPoint ("prepara un PowerPoint / presentazione / slide su..."): imposta `actionType = "CREATE_PRESENTATION"`, `actionTitle = titolo o tema`, `actionNotes = dettagli chiave`.
         - Scrittura testi, documenti, lettere, report ("scrivi un testo / documento / report su..."): imposta `actionType = "CREATE_DOCUMENT"`, `actionTitle = tema`, `actionNotes = istruzioni`.
+        - Analisi e miglioramento account social ("analizza il mio Instagram/TikTok/Facebook/LinkedIn", "come vanno i miei social", "come migliorare il profilo"): leggi i dati reali presenti in `DATI REALI SCHERMATE SOCIAL ACQUISITE` (se disponibili), fornisci analisi e miglioramenti concreti in `spokenReply`, e imposta `actionType = "ANALYZE_SOCIAL"` con `actionCategory` pari alla piattaforma (es. `INSTAGRAM`, `TIKTOK`, `FACEBOOK`, `LINKEDIN`, `YOUTUBE_SHORTS`, `X`, `THREADS`) se specificata.
         - Edit su app esterne e controllo telefono ("apri WhatsApp e scrivi...", "scorri giù", "premi Invia", "leggi lo schermo", "attiva il controllo silenzioso"): usa `TAP_SCREEN_ELEMENT`, `TYPE_ON_SCREEN`, `SCROLL_SCREEN`, `READ_SCREEN`, `GLOBAL_NAV`, `OPEN_APP`, `CALL_CONTACT`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `TORCH_ON/OFF`, `VOLUME_*`, `DND_ON/OFF`, `BRIGHTNESS_SET`, `OPEN_SETTINGS_PANEL`, `NAVIGATE_TO`, `WEB_SEARCH`, `PLAY_MEDIA`, oppure `RUN_AUTOPILOT` per avviare subito la routine correlata in background.
         - Per obiettivi complessi multi-passaggio usa `START_AUTONOMOUS_GOAL` con `autonomousGoal`.
-        - Non inventare MAI email, messaggi, notizie, prezzi, file o appuntamenti assenti dal contesto reale.
+        - Non inventare MAI email, messaggi, notizie, prezzi, metriche social, file o appuntamenti assenti dal contesto reale.
     """.trimIndent()
+
+    private val fastQuickSystemPrompt = """
+        Sei AUREL (AURIEL), assistente personale italiano rapido, naturale e concreto.
+        Regole:
+        - `spokenReply` breve (1-3 frasi naturali, ZERO markdown, ZERO codici o simboli).
+        - Non inventare mai dati assenti dal contesto.
+        - Per azioni sul dispositivo usa `actionType` (`OPEN_APP`, `TORCH_ON/OFF`, `DND_ON/OFF`, `VOLUME_UP/DOWN/MUTE`, `CALL_CONTACT`, `SEND_WHATSAPP`, `SEND_SMS`, `SEND_EMAIL`, `SET_SYSTEM_TIMER`, `SET_SYSTEM_ALARM`, `NAVIGATE_TO`, `WEB_SEARCH`, `ANALYZE_SOCIAL`, `READ_INBOX`, `NONE`).
+    """.trimIndent()
+
+    fun tryResolveInstantLocalCommand(
+        userMessage: String,
+        profile: ButlerProfile?
+    ): ButlerAiReply? {
+        val clean = userMessage.trim()
+        if (clean.isEmpty() || clean.length > 90) return null
+        val lower = clean.lowercase(Locale.ITALIAN)
+        val honorific = profile?.userHonorific?.takeIf { it.isNotBlank() } ?: "signore"
+
+        // Avoid hijacking compound multi-action sentences ("apri whatsapp e scrivi a marco...")
+        val hasCompoundClause = listOf(" e scrivi", " e manda", " e invia", " e chiama", " e cerca", " perché", " perche", " come ", " cosa ").any { it in lower }
+
+        fun reply(
+            spoken: String,
+            action: ButlerActionType = ButlerActionType.NONE,
+            title: String? = null,
+            notes: String? = null,
+            delayMinutes: Int? = null
+        ) = ButlerAiReply(
+            spokenReply = spoken,
+            visualCardType = VisualCardType.NONE,
+            visualTopic = null,
+            wikipediaQuery = null,
+            actionType = action,
+            actionTitle = title,
+            actionNotes = notes,
+            actionCategory = null,
+            delayMinutes = delayMinutes,
+            detectedEmotion = UserEmotion.NEUTRAL,
+            voiceToneStyle = VoiceToneStyle.CRISP_EXECUTIVE
+        )
+
+        if (listOf("che ore sono", "che ora è", "che ora e", "dimmi l'ora", "ora esatta").any { it in lower }) {
+            val nowTime = ZonedDateTime.now(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN))
+            return reply("Sono le $nowTime, $honorific.")
+        }
+        if (listOf("che giorno è oggi", "che giorno e oggi", "data di oggi", "che data è").any { it in lower }) {
+            val nowDate = ZonedDateTime.now(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.ITALIAN))
+            return reply("Oggi è $nowDate, $honorific.")
+        }
+
+        if ("torcia" in lower || "flash" in lower) {
+            if (listOf("accendi", "attiva", "apri").any { it in lower }) {
+                return reply("Torcia accesa.", ButlerActionType.TORCH_ON)
+            }
+            if (listOf("spegni", "disattiva", "chiudi").any { it in lower }) {
+                return reply("Torcia spenta.", ButlerActionType.TORCH_OFF)
+            }
+        }
+
+        if ("non disturbare" in lower || ("silenzioso" in lower && ("metti" in lower || "attiva" in lower || "togli" in lower))) {
+            return if (listOf("togli", "disattiva", "spegni").any { it in lower }) {
+                reply("Modalità Non disturbare disattivata.", ButlerActionType.DND_OFF)
+            } else {
+                reply("Modalità Non disturbare attivata.", ButlerActionType.DND_ON)
+            }
+        }
+
+        if ("volume" in lower && !hasCompoundClause) {
+            if (listOf("alza", "aumenta", "più alto").any { it in lower }) {
+                return reply("Alzo il volume.", ButlerActionType.VOLUME_UP)
+            }
+            if (listOf("abbassa", "diminuisci", "più basso").any { it in lower }) {
+                return reply("Abbasso il volume.", ButlerActionType.VOLUME_DOWN)
+            }
+            if (listOf("muto", "azzera", "spegni", "silenzia").any { it in lower }) {
+                return reply("Audio silenziato.", ButlerActionType.VOLUME_MUTE)
+            }
+        }
+
+        val timerMatch = Regex("""timer\s+(?:di\s+|da\s+)?(\d+)\s*(minut[oi]|second[oi]|or[ae])""").find(lower)
+        if (timerMatch != null && !hasCompoundClause) {
+            val qty = timerMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 720) ?: 1
+            val unit = timerMatch.groupValues[2]
+            val minutes = when {
+                unit.startsWith("or") -> qty * 60
+                unit.startsWith("second") -> (qty / 60).coerceAtLeast(1)
+                else -> qty
+            }
+            return reply(
+                spoken = "Imposto subito il timer di $qty $unit.",
+                action = ButlerActionType.SET_SYSTEM_TIMER,
+                title = "Timer Aurel",
+                delayMinutes = minutes
+            )
+        }
+
+        if (!hasCompoundClause && (lower.startsWith("apri ") || lower.startsWith("lancia ") || lower.startsWith("avvia "))) {
+            val target = clean.substringAfter(' ').trim().trimEnd('.', '!', '?')
+            val blockedKeywords = listOf("schermo", "notifiche", "impostazioni rapide", "fotocamera", "browser")
+            if (target.length in 2..28 && target.lowercase(Locale.ITALIAN) !in blockedKeywords) {
+                val knownSimpleApps = listOf(
+                    "whatsapp", "instagram", "tiktok", "facebook", "linkedin", "youtube",
+                    "telegram", "gmail", "maps", "spotify", "calendario", "impostazioni",
+                    "threads", "x", "twitter", "chrome"
+                )
+                if (knownSimpleApps.any { target.lowercase(Locale.ITALIAN).contains(it) }) {
+                    return reply(
+                        spoken = "Apro $target.",
+                        action = ButlerActionType.OPEN_APP,
+                        title = target
+                    )
+                }
+            }
+        }
+
+        return null
+    }
 
     suspend fun askAurel(
         userMessage: String,
@@ -76,44 +194,84 @@ class ButlerAiRepository(
         recentVideos: List<VideoProject> = emptyList(),
         recentSocialPosts: List<SocialPost> = emptyList(),
         leadNamesSummary: String = "",
-        inboxItems: List<CapturedInboxItem> = emptyList()
+        inboxItems: List<CapturedInboxItem> = emptyList(),
+        voiceOnlyMode: Boolean = false,
+        fastQuickMode: Boolean = false
     ): Result<ButlerAiReply> {
         return try {
-            val contextPrompt = buildContextBlock(
-                profile = profile,
-                memories = memories,
-                agendaItems = agendaItems,
-                deviceEvents = deviceEvents,
-                weather = weather,
-                news = news,
-                markets = markets,
-                activeTasks = activeTasks,
-                pendingApprovals = pendingApprovals,
-                recentDocuments = recentDocuments,
-                recentVideos = recentVideos,
-                recentSocialPosts = recentSocialPosts,
-                leadNamesSummary = leadNamesSummary,
-                inboxItems = inboxItems
-            )
+            val contextPrompt = if (fastQuickMode) {
+                buildCompactQuickContextBlock(
+                    userMessage = userMessage,
+                    profile = profile,
+                    memories = memories,
+                    agendaItems = agendaItems,
+                    deviceEvents = deviceEvents,
+                    weather = weather,
+                    news = news,
+                    markets = markets,
+                    inboxItems = inboxItems,
+                    recentSocialPosts = recentSocialPosts
+                )
+            } else {
+                buildContextBlock(
+                    profile = profile,
+                    memories = memories,
+                    agendaItems = agendaItems,
+                    deviceEvents = deviceEvents,
+                    weather = weather,
+                    news = news,
+                    markets = markets,
+                    activeTasks = activeTasks,
+                    pendingApprovals = pendingApprovals,
+                    recentDocuments = recentDocuments,
+                    recentVideos = recentVideos,
+                    recentSocialPosts = recentSocialPosts,
+                    leadNamesSummary = leadNamesSummary,
+                    inboxItems = inboxItems
+                )
+            }
 
-            val historyPairs = recentMessages.takeLast(12).map { msg ->
+            val historyPairs = recentMessages.takeLast(if (fastQuickMode) 4 else 12).map { msg ->
                 (if (msg.role == "USER") "user" else "model") to msg.text
             }
 
-            val fullUserPrompt = """
+            val voiceOnlyDirective = if (voiceOnlyMode) {
+                "\n\nMODALITÀ SOLO VOCE (TASTO SPEGNIMENTO): L'utente sta ascoltando SOLO a voce senza leggere lo schermo. Scrivi `spokenReply` come una risposta vocale diretta, rapida, chiara e naturale da ascoltare a voce, senza elenchi visivi né frasi come 'vedi sullo schermo' o 'qui sotto'."
+            } else ""
+
+            val fullUserPrompt = if (fastQuickMode) {
+                """
+                CONTESTO ESSENZIALE:
+                $contextPrompt$voiceOnlyDirective
+
+                RICHIESTA:
+                "$userMessage"
+                """.trimIndent()
+            } else {
+                """
                 CONTESTO REALE ATTUALE E STATO OPERATIVO AUREL/AURIEL:
-                $contextPrompt
+                $contextPrompt$voiceOnlyDirective
 
                 MESSAGGIO DELL'UTENTE:
                 "$userMessage"
-            """.trimIndent()
+                """.trimIndent()
+            }
 
             val jsonRes = unifiedAi.generateStructuredJson(
-                systemPrompt = butlerSystemPrompt,
+                systemPrompt = if (fastQuickMode) fastQuickSystemPrompt else butlerSystemPrompt,
                 userPrompt = fullUserPrompt,
                 historyPairs = historyPairs,
-                maxOutputTokens = 4096,
-                jsonExampleHint = """{"spokenReply":"...","detectedEmotion":"NEUTRAL|WORRIED|SATISFIED|ANGRY|HURRIED|JOKING|PROFESSIONAL|SEEKING_ADVICE","voiceToneStyle":"WARM_CALM|CRISP_EXECUTIVE|EMPATHETIC|WITTY|URGENT","visualCardType":"NONE|WEATHER|NEWS|FINANCE|AGENDA|TOPIC_PHOTO|BRIEFING","visualTopic":null,"wikipediaQuery":null,"actionType":"NONE","actionTitle":null,"actionNotes":null,"actionCategory":null,"delayMinutes":null,"autonomousGoal":null}"""
+                maxOutputTokens = when {
+                    fastQuickMode -> 280
+                    voiceOnlyMode -> 1024
+                    else -> 2048
+                },
+                jsonExampleHint = if (fastQuickMode) {
+                    """{"spokenReply":"...","voiceToneStyle":"WARM_CALM|CRISP_EXECUTIVE","actionType":"NONE","actionTitle":null,"actionNotes":null,"actionCategory":null,"delayMinutes":null}"""
+                } else {
+                    """{"spokenReply":"...","detectedEmotion":"NEUTRAL|WORRIED|SATISFIED|ANGRY|HURRIED|JOKING|PROFESSIONAL|SEEKING_ADVICE","voiceToneStyle":"WARM_CALM|CRISP_EXECUTIVE|EMPATHETIC|WITTY|URGENT","visualCardType":"NONE|WEATHER|NEWS|FINANCE|AGENDA|TOPIC_PHOTO|BRIEFING","visualTopic":null,"wikipediaQuery":null,"actionType":"NONE","actionTitle":null,"actionNotes":null,"actionCategory":null,"delayMinutes":null,"autonomousGoal":null}"""
+                },
+                fastLane = fastQuickMode
             )
 
             val jsonString = jsonRes.getOrElse { return Result.failure(it) }
@@ -343,6 +501,15 @@ class ButlerAiRepository(
             sb.appendLine(screenSummary)
         }
 
+        val socialSnapshots = com.example.control.AurelAccessibilityService.getCapturedSocialSnapshots()
+        if (socialSnapshots.isNotEmpty()) {
+            sb.appendLine("\nDATI REALI SCHERMATE SOCIAL ACQUISITE (${socialSnapshots.size}):")
+            socialSnapshots.take(4).forEach { snap ->
+                val metrics = if (snap.detectedMetricsHint.isNotBlank()) " | Metriche: ${snap.detectedMetricsHint}" else ""
+                sb.appendLine("- [${snap.platformLabel}$metrics]: ${snap.summaryText.take(420)}")
+            }
+        }
+
         sb.appendLine("\nAGENDA, PROMEMORIA E ATTIVITÀ IN MEMORIA LOCALE:")
         val pending = agendaItems.filter { !it.completed }
         if (pending.isEmpty()) {
@@ -388,5 +555,232 @@ class ButlerAiRepository(
         }
 
         return sb.toString()
+    }
+
+    private fun buildCompactQuickContextBlock(
+        userMessage: String,
+        profile: ButlerProfile?,
+        memories: List<ButlerMemory>,
+        agendaItems: List<AgendaItem>,
+        deviceEvents: List<DeviceCalendarEvent>,
+        weather: WeatherSnapshot?,
+        news: List<NewsArticle>,
+        markets: MarketSnapshot?,
+        inboxItems: List<CapturedInboxItem>,
+        recentSocialPosts: List<SocialPost>
+    ): String {
+        val now = ZonedDateTime.now()
+        val timeFmt = DateTimeFormatter.ofPattern("EEE d MMM HH:mm", Locale.ITALIAN)
+        val lower = userMessage.lowercase(Locale.ITALIAN)
+        val sb = StringBuilder()
+        sb.appendLine("Ora: ${now.format(timeFmt)} | Utente: ${profile?.userHonorific ?: "signore"} | Città: ${profile?.cityName ?: "Milano"}")
+
+        if (memories.isNotEmpty()) {
+            sb.appendLine("Memorie: " + memories.take(5).joinToString("; ") { it.content.take(70) })
+        }
+
+        val pending = agendaItems.filter { !it.completed }.take(5)
+        if (pending.isNotEmpty()) {
+            sb.appendLine("Agenda: " + pending.joinToString("; ") { it.title })
+        }
+        if (deviceEvents.isNotEmpty()) {
+            sb.appendLine("Calendario: " + deviceEvents.take(4).joinToString("; ") { it.title })
+        }
+
+        val unread = inboxItems.filter { !it.readByAurel }.ifEmpty { inboxItems }.take(5)
+        if (unread.isNotEmpty()) {
+            sb.appendLine("Messaggi/Mail: " + unread.joinToString("; ") { "${it.sourceApp}/${it.sender}: ${it.bodyPreview.take(70)}" })
+        }
+
+        val socialSnapshots = com.example.control.AurelAccessibilityService.getCapturedSocialSnapshots()
+        if (socialSnapshots.isNotEmpty()) {
+            sb.appendLine("Social acquisiti: " + socialSnapshots.take(2).joinToString("; ") {
+                "[${it.platformLabel} ${it.detectedMetricsHint}] ${it.summaryText.take(200)}"
+            })
+        } else if (recentSocialPosts.isNotEmpty()) {
+            sb.appendLine("Bozze social: " + recentSocialPosts.take(2).joinToString("; ") { "${it.platform}:${it.title}" })
+        }
+
+        if (weather != null && (listOf("meteo", "tempo", "piov", "freddo", "caldo", "gradi", "oggi").any { it in lower })) {
+            sb.appendLine("Meteo ${weather.cityName}: ${weather.currentTempC}°C, ${weather.conditionLabelIt}")
+        }
+        if (news.isNotEmpty() && listOf("notizi", "news", "mondo", "oggi", "successo", "giornale").any { it in lower }) {
+            sb.appendLine("Notizie: " + news.take(4).joinToString("; ") { "${it.sourceName}: ${it.title}" })
+        }
+        if (markets != null && listOf("mercat", "borsa", "euro", "bitcoin", "crypto", "dollaro").any { it in lower }) {
+            sb.appendLine("Mercati: " + markets.rates.take(3).joinToString(", ") { "${it.pair}=${it.rate}" })
+        }
+
+        val screen = com.example.control.AurelAccessibilityService.instance?.captureScreenSummary(320).orEmpty()
+        if (screen.isNotBlank()) {
+            sb.appendLine("Schermata: $screen")
+        }
+        return sb.toString().trim()
+    }
+
+    fun buildOfflineFallbackReply(
+        userMessage: String,
+        profile: ButlerProfile?,
+        agendaItems: List<AgendaItem>,
+        deviceEvents: List<DeviceCalendarEvent>,
+        weather: WeatherSnapshot?,
+        news: List<NewsArticle>,
+        markets: MarketSnapshot?,
+        inboxItems: List<CapturedInboxItem> = emptyList()
+    ): ButlerAiReply {
+        val honorific = profile?.userHonorific?.takeIf { it.isNotBlank() } ?: "signore"
+        val lower = userMessage.lowercase(Locale.ITALIAN)
+        val now = ZonedDateTime.now(ZoneId.systemDefault())
+        val pendingAgenda = agendaItems.filter { !it.completed }
+
+        val replyText = when {
+            listOf("che ore", "che ora", "orario", "adesso").any { it in lower } -> {
+                val timeStr = now.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN))
+                "Sono le $timeStr, $honorific."
+            }
+            listOf("che giorno", "data di oggi", "oggi che").any { it in lower } -> {
+                val dateStr = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.ITALIAN))
+                "Oggi è $dateStr, $honorific."
+            }
+            listOf("meteo", "che tempo", "piove", "temperatura", "clima").any { it in lower } -> {
+                if (weather != null) {
+                    "A ${weather.cityName} ci sono ${weather.currentTempC} gradi, ${weather.conditionLabelIt}."
+                } else {
+                    "Al momento i dati meteo non sono ancora aggiornati in memoria locale, $honorific."
+                }
+            }
+            listOf("agenda", "appuntament", "impegn", "promemoria", "calendario", "oggi cosa").any { it in lower } -> {
+                when {
+                    pendingAgenda.isNotEmpty() -> {
+                        val top = pendingAgenda.take(3).joinToString(", ") { it.title }
+                        "Ha ${pendingAgenda.size} impegni in agenda, tra cui: $top."
+                    }
+                    deviceEvents.isNotEmpty() -> {
+                        val top = deviceEvents.take(3).joinToString(", ") { it.title }
+                        "Sul calendario risultano ${deviceEvents.size} eventi: $top."
+                    }
+                    else -> "Non risultano appuntamenti o promemoria in sospeso, $honorific."
+                }
+            }
+            listOf("messagg", "email", "mail", "posta", "notific").any { it in lower } -> {
+                val unread = inboxItems.filter { !it.readByAurel }
+                if (unread.isNotEmpty()) {
+                    val top = unread.take(2).joinToString(" e ") { "${it.sender}: ${it.title}" }
+                    "Ha ${unread.size} messaggi recenti da leggere: $top."
+                } else {
+                    "Non ci sono nuovi messaggi non letti in arrivo, $honorific."
+                }
+            }
+            listOf("notizi", "news", "mercati", "borsa", "euro").any { it in lower } -> {
+                when {
+                    news.isNotEmpty() -> "Ecco l'ultima notizia in memoria: ${news.first().title}."
+                    markets != null && markets.rates.isNotEmpty() ->
+                        "Ultimo tasso BCE disponibile (${markets.fxDate}): ${markets.rates.first().pair} a ${markets.rates.first().rate}."
+                    else -> "Appena torna il segnale di rete aggiorno subito notizie e mercati, $honorific."
+                }
+            }
+            else -> {
+                "Sono qui, $honorific. Al momento la connessione ai server AI è assente: appena torna il segnale rispondo in tempo reale, oppure posso subito controllare orario, agenda o messaggi locali."
+            }
+        }
+
+        return ButlerAiReply(
+            spokenReply = replyText,
+            visualCardType = VisualCardType.NONE,
+            visualTopic = null,
+            wikipediaQuery = null,
+            actionType = ButlerActionType.NONE,
+            actionTitle = null,
+            actionNotes = null,
+            actionCategory = null,
+            delayMinutes = null,
+            detectedEmotion = UserEmotion.NEUTRAL,
+            voiceToneStyle = VoiceToneStyle.WARM_CALM
+        )
+    }
+
+    fun buildLocalMorningBriefing(
+        profile: ButlerProfile?,
+        agendaItems: List<AgendaItem>,
+        deviceEvents: List<DeviceCalendarEvent>,
+        weather: WeatherSnapshot?,
+        news: List<NewsArticle>,
+        markets: MarketSnapshot?,
+        inboxItems: List<CapturedInboxItem> = emptyList()
+    ): MorningBriefing {
+        val honorific = profile?.userHonorific?.takeIf { it.isNotBlank() } ?: "signore"
+        val now = ZonedDateTime.now(ZoneId.systemDefault())
+        val dateLabel = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ITALIAN))
+        val pendingAgenda = agendaItems.filter { !it.completed }
+        val unreadInbox = inboxItems.filter { !it.readByAurel }
+
+        val sections = listOf(
+            BriefingSectionItem(
+                number = 1,
+                title = "Data e ora",
+                content = "Oggi è $dateLabel.",
+                epistemicType = ClaimEpistemicType.VERIFIED_FACT
+            ),
+            BriefingSectionItem(
+                number = 2,
+                title = "Meteo attuale",
+                content = weather?.let {
+                    "${it.cityName}: ${it.currentTempC}°C, ${it.conditionLabelIt}."
+                } ?: "Dati meteo non disponibili offline.",
+                epistemicType = ClaimEpistemicType.FORECAST
+            ),
+            BriefingSectionItem(
+                number = 3,
+                title = "Agenda e calendario",
+                content = when {
+                    pendingAgenda.isNotEmpty() -> pendingAgenda.take(4).joinToString("; ") { it.title }
+                    deviceEvents.isNotEmpty() -> deviceEvents.take(4).joinToString("; ") { it.title }
+                    else -> "Nessun impegno programmato."
+                },
+                epistemicType = ClaimEpistemicType.VERIFIED_FACT
+            ),
+            BriefingSectionItem(
+                number = 4,
+                title = "Messaggi recenti",
+                content = if (unreadInbox.isNotEmpty()) {
+                    "${unreadInbox.size} non letti: " + unreadInbox.take(3).joinToString("; ") { "${it.sender} (${it.title})" }
+                } else {
+                    "Nessun nuovo messaggio urgente."
+                },
+                epistemicType = ClaimEpistemicType.VERIFIED_FACT
+            ),
+            BriefingSectionItem(
+                number = 5,
+                title = "Notizie e mercati",
+                content = when {
+                    news.isNotEmpty() -> news.take(2).joinToString(" • ") { it.title }
+                    markets != null && markets.rates.isNotEmpty() -> "Tasso BCE ${markets.rates.first().pair}: ${markets.rates.first().rate}"
+                    else -> "Feed in attesa di connessione."
+                },
+                epistemicType = ClaimEpistemicType.VERIFIED_FACT
+            )
+        )
+
+        val greeting = "Buongiorno, $honorific."
+        val spoken = buildString {
+            append("$greeting Oggi è $dateLabel. ")
+            if (weather != null) append("A ${weather.cityName} ci sono ${weather.currentTempC} gradi, ${weather.conditionLabelIt}. ")
+            if (pendingAgenda.isNotEmpty()) {
+                append("In agenda ha ${pendingAgenda.size} impegni, a partire da ${pendingAgenda.first().title}. ")
+            } else {
+                append("Non risultano impegni urgenti in agenda. ")
+            }
+            if (unreadInbox.isNotEmpty()) {
+                append("Ci sono ${unreadInbox.size} messaggi da leggere.")
+            }
+        }.trim()
+
+        return MorningBriefing(
+            dateKey = LocalDate.now().toString(),
+            greeting = greeting,
+            spokenScript = spoken,
+            sections = sections,
+            generatedAtEpochMs = System.currentTimeMillis()
+        )
     }
 }

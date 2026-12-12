@@ -22,8 +22,8 @@ import kotlinx.coroutines.withTimeout
 private const val TAG = "FirebaseAiClient"
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 6_000L
+private const val FALLBACK_TIMEOUT_MS = 5_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -46,7 +46,8 @@ data class FirebaseAiJsonResult(
 )
 
 class FirebaseAiClient(
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val firebaseInitializedCheck: (Context?) -> Boolean = ::isFirebaseAppInitialized
 ) {
 
     private val aiClient by lazy { Firebase.ai }
@@ -137,7 +138,7 @@ class FirebaseAiClient(
         historyPairs: List<Pair<String, String>> = emptyList(),
         maxOutputTokens: Int = 4096
     ): Result<FirebaseAiJsonResult> {
-        if (!isFirebaseAppInitialized(appContext)) {
+        if (!firebaseInitializedCheck(appContext)) {
             Log.w(TAG, "FirebaseApp is not initialized; skipping Gemini AI call.")
             return Result.failure(IllegalStateException(FIREBASE_MISSING_MSG))
         }

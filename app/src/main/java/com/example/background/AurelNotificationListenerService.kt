@@ -168,6 +168,18 @@ class AurelNotificationListenerService : NotificationListenerService() {
             "org.thoughtcrime.securesms"
         )
 
+        private val SOCIAL_NOTIFICATION_PACKAGES = setOf(
+            "com.instagram.android",
+            "com.instagram.barcelona",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.facebook.katana",
+            "com.facebook.lite",
+            "com.linkedin.android",
+            "com.twitter.android",
+            "com.google.android.youtube"
+        )
+
         fun isConnected(context: Context): Boolean {
             if (isConnectedFlag) return true
             val enabled = android.provider.Settings.Secure.getString(
@@ -182,6 +194,14 @@ class AurelNotificationListenerService : NotificationListenerService() {
             return when {
                 lowerPkg in EMAIL_PACKAGES || lowerPkg.contains("mail") || lowerPkg.contains("gmail") ->
                     InboxChannel.EMAIL
+                lowerPkg in SOCIAL_NOTIFICATION_PACKAGES -> {
+                    val combined = "$title $text".lowercase(Locale.ITALIAN)
+                    if ("messagg" in combined || "direct" in combined || "rispost" in combined || "inviato" in combined) {
+                        InboxChannel.MESSAGE
+                    } else {
+                        InboxChannel.WORK_ALERT
+                    }
+                }
                 lowerPkg in MESSAGE_PACKAGES ||
                     lowerPkg.contains("whatsapp") ||
                     lowerPkg.contains("telegram") ||

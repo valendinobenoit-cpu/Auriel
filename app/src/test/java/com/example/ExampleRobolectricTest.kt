@@ -325,4 +325,32 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `power assist overlay renders strict voice-only UI without text input field`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val voiceEngine = com.example.voice.AurelVoiceEngine(context)
+        try {
+            composeRule.setContent {
+                AurelTheme {
+                    com.example.background.AurelFloatingAssistantSheet(
+                        voiceEngine = voiceEngine,
+                        assistTriggerNonce = 0,
+                        fromPowerAssist = true,
+                        onOpenFullApp = {},
+                        onDismiss = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("AUREL • Solo Voce").assertIsDisplayed()
+            composeRule.onNodeWithText("Tasto Spegnimento • Risposte solo a voce").assertIsDisplayed()
+            composeRule.onNodeWithText("Premi per parlare • Risposte solo a voce").assertIsDisplayed()
+            composeRule.onNodeWithTag("power_assist_voice_status", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("power_assist_voice_button").assertIsDisplayed()
+            composeRule.onNodeWithText("Scriva un comando o domanda...").assertDoesNotExist()
+        } finally {
+            voiceEngine.release()
+        }
+    }
 }
